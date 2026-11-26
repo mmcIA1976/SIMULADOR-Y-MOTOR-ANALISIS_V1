@@ -510,7 +510,9 @@ def get_agg_trades(
     limit: int = 500,
     start_time_ms: int | None = None,
     end_time_ms: int | None = None,
-) -> list[dict]:
+    *,
+    preserve_unavailable: bool = False,
+) -> list[dict] | None:
     safe_symbol = urllib.parse.quote(symbol.upper())
     capped_limit = min(max(limit, 50), 1000)
     path = BINANCE_USDM_AGG_TRADES_PATH.format(symbol=safe_symbol, limit=capped_limit)
@@ -519,7 +521,9 @@ def get_agg_trades(
     if end_time_ms is not None:
         path = f"{path}&endTime={end_time_ms}"
     data = get_futures_json_optional(path)
-    return data if isinstance(data, list) else []
+    if isinstance(data, list):
+        return data
+    return None if preserve_unavailable else []
 
 
 def get_funding_snapshot(symbol: str) -> dict | None:

@@ -185,7 +185,8 @@ def summarize_executed_trades(
     buy_notional = 0.0
     sell_notional = 0.0
     accepted = 0
-    rows = trades if isinstance(trades, list) else []
+    provider_available = isinstance(trades, list)
+    rows = trades if provider_available else []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -207,11 +208,14 @@ def summarize_executed_trades(
         accepted += 1
     total = buy_notional + sell_notional
     return {
+        "start_time_ms": start_time_ms,
+        "end_time_ms": end_time_ms,
         "buy_taker_notional": round(buy_notional, 2),
         "sell_taker_notional": round(sell_notional, 2),
         "executed_flow_imbalance": round((buy_notional - sell_notional) / total, 8) if total > 0 else None,
         "trade_rows": accepted,
         "provider_rows": len(rows),
+        "provider_available": provider_available,
         "possibly_truncated": len(rows) >= 1000,
     }
 
@@ -366,15 +370,32 @@ def _wall_summary(samples: list[dict]) -> dict:
 
 
 def _flow_summary(samples: list[dict]) -> dict:
-    buy = math.fsum(float(sample["flow"].get("buy_taker_notional") or 0.0) for sample in samples)
-    sell = math.fsum(float(sample["flow"].get("sell_taker_notional") or 0.0) for sample in samples)
+    intervals = [sample["flow"] for sample in samples]
+    buy = math.fsum(interval["buy_taker_notional"] for interval in intervals)
+    sell = math.fsum(interval["sell_taker_notional"] for interval in intervals)
     total = buy + sell
+    start_ms = intervals[0]["start_time_ms"]
+    end_ms = intervals[-1]["end_time_ms"]
+    # Provider bounds are inclusive, so neighboring intervals share no timestamp.
+    contiguous = all(item["start_time_ms"] <= item["end_time_ms"] for item in intervals) and all(
+        previous["end_time_ms"] + 1 == current["start_time_ms"]
+        for previous, current in zip(intervals, intervals[1:])
+    )
+    truncated = any(item["possibly_truncated"] for item in intervals)
     return {
         "buy_taker_notional": round(buy, 2),
         "sell_taker_notional": round(sell, 2),
         "executed_flow_imbalance": round((buy - sell) / total, 8) if total > 0 else None,
-        "trade_rows": sum(int(sample["flow"].get("trade_rows") or 0) for sample in samples),
-        "possibly_truncated": any(bool(sample["flow"].get("possibly_truncated")) for sample in samples),
+        "trade_rows": sum(item["trade_rows"] for item in intervals),
+        "possibly_truncated": truncated,
+        "window_start_time_ms": start_ms,
+        "window_end_time_ms": end_ms,
+        "window_duration_ms": end_ms - start_ms + 1 if contiguous else None,
+        "window_complete": contiguous and not truncated and all(
+            item["provider_available"] and item["trade_rows"] == item["provider_rows"]
+            for item in intervals
+        ),
+        "intervals": intervals,
     }
 
 
@@ -433,7 +454,7 @@ class OrderBookObservationTracker:
         self,
         symbol: str,
         depth: dict,
-        trades: list[dict],
+        trades: list[dict] | None,
         *,
         captured_at_ms: int,
     ) -> dict:

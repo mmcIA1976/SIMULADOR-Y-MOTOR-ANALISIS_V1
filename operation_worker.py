@@ -9,6 +9,7 @@ import time
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from typing import Callable
 
 import market_data
@@ -182,7 +183,8 @@ ConnectFactory = Callable[[], AbstractContextManager]
 PriceLoader = Callable[[str], float]
 KlineLoader = Callable[..., list[list]]
 DepthLoader = Callable[..., dict]
-TradeLoader = Callable[..., list[dict]]
+TradeLoader = Callable[..., list[dict] | None]
+load_order_book_trades = partial(market_data.get_agg_trades, preserve_unavailable=True)
 
 
 def utc_now_ms() -> int:
@@ -370,7 +372,7 @@ def collect_order_book_observations(
     now_ms: int,
     *,
     depth_loader: DepthLoader = market_data.get_depth,
-    trade_loader: TradeLoader = market_data.get_agg_trades,
+    trade_loader: TradeLoader = load_order_book_trades,
 ) -> tuple[dict[str, dict], int]:
     observations: dict[str, dict] = {}
     failures = 0
@@ -417,7 +419,7 @@ def run_worker_cycle(
     price_loader: PriceLoader = market_data.get_price,
     kline_loader: KlineLoader = get_operation_klines_1m,
     depth_loader: DepthLoader = market_data.get_depth,
-    trade_loader: TradeLoader = market_data.get_agg_trades,
+    trade_loader: TradeLoader = load_order_book_trades,
     now_ms: int | None = None,
 ) -> dict:
     """Process one cycle; quotes replace state instead of appending history."""

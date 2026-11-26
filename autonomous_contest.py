@@ -853,6 +853,19 @@ def _compact_observations(result: dict) -> dict:
     # stored observational evidence without treating its envelope as a stage.
     traces_by_stage = snapshot_rule_traces(snapshot)
     traces_by_stage = traces_by_stage if isinstance(traces_by_stage, dict) else {}
+    order_book = dict(snapshot.get("order_book_observation") or {})
+    # All stages use the same capture. Reserve one copy before pruning traces.
+    for traces in traces_by_stage.values():
+        for trace in traces if isinstance(traces, list) else []:
+            if not isinstance(trace, dict) or trace.get("rule_id") != "LIB-CAND-ORDERBOOK-IMBALANCE-001":
+                continue
+            outputs = trace.get("outputs")
+            flow = outputs.get("executed_flow") if isinstance(outputs, dict) else None
+            if isinstance(flow, dict) and flow.get("intervals"):
+                order_book["executed_flow"] = flow
+                break
+        if "executed_flow" in order_book:
+            break
     items = []
     for horizon, traces in traces_by_stage.items():
         for trace in traces if isinstance(traces, list) else []:
@@ -860,12 +873,20 @@ def _compact_observations(result: dict) -> dict:
                 continue
             if trace.get("probability_effect") == "analog_distance_input":
                 continue
+            outputs = trace.get("outputs")
+            outputs = outputs if isinstance(outputs, dict) else {}
+            if ("executed_flow" in order_book
+                    and outputs.get("executed_flow") == order_book["executed_flow"]):
+                outputs = {**outputs, "executed_flow": {
+                    key: value for key, value in order_book["executed_flow"].items()
+                    if key != "intervals"
+                }}
             item = {
                 "time_horizon": horizon,
                 "rule_id": trace.get("rule_id"),
                 "status": trace.get("status"),
                 "probability_effect": trace.get("probability_effect"),
-                "outputs": trace.get("outputs") if isinstance(trace.get("outputs"), dict) else {},
+                "outputs": outputs,
             }
             candidate = {"traces": [*items, item]}
             if len(_json(candidate).encode("utf-8")) > OBSERVATIONAL_JSON_BYTE_BUDGET:
@@ -875,7 +896,7 @@ def _compact_observations(result: dict) -> dict:
         "storage_version": STORAGE_VERSION,
         "traces": items,
         "liquidation": snapshot.get("liquidation_observation") or {},
-        "order_book": snapshot.get("order_book_observation") or {},
+        "order_book": order_book,
         "raw_market_payloads_stored": False,
     }
     while (
@@ -890,10 +911,17 @@ def _compact_observations(result: dict) -> dict:
             "provider_reason": compact["liquidation"].get("provider_reason"),
         }
         compact["order_book"] = {
-            "status": compact["order_book"].get("status"),
-            "available": compact["order_book"].get("available"),
-            "provider_reason": compact["order_book"].get("provider_reason"),
+            "status": order_book.get("status"),
+            "available": order_book.get("available"),
+            "provider_reason": order_book.get("provider_reason"),
         }
+        if "executed_flow" in order_book:
+            compact["order_book"]["executed_flow"] = order_book["executed_flow"]
+            if len(_json(compact).encode("utf-8")) > OBSERVATIONAL_JSON_BYTE_BUDGET:
+                compact["order_book"]["executed_flow"] = {
+                    key: value for key, value in order_book["executed_flow"].items()
+                    if key != "intervals"
+                } | {"intervals_omitted_reason": "candidate_storage_budget"}
     return compact
 
 

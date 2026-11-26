@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
+import autonomous_contest
 import operation_worker
 import app
 from analysis_engine import TradeProposal
@@ -97,6 +98,46 @@ class RecordingDb:
 
 
 class OrderBookObservationTests(unittest.TestCase):
+    def test_executed_flow_keeps_time_and_direction_for_each_tanda(self):
+        summary = ready_observation()
+        flow = summary["executed_flow"]
+
+        self.assertEqual(summary["window_observed_seconds"], 20)
+        self.assertEqual(flow["window_duration_ms"], 80_001)
+        self.assertEqual(flow["window_start_time_ms"], 40_000)
+        self.assertEqual(flow["window_end_time_ms"], 120_000)
+        self.assertTrue(flow["window_complete"])
+        self.assertEqual(flow["trade_rows"], 5)
+        self.assertAlmostEqual(flow["buy_taker_notional"], 4500.90)
+        self.assertAlmostEqual(flow["sell_taker_notional"], 2699.46)
+        self.assertEqual(
+            [(part["start_time_ms"], part["end_time_ms"], part["trade_rows"])
+             for part in flow["intervals"]],
+            [(40_000, 100_000, 1), (100_001, 110_000, 2), (110_001, 120_000, 2)],
+        )
+        self.assertGreater(flow["intervals"][1]["executed_flow_imbalance"], 0)
+        self.assertLess(flow["intervals"][2]["executed_flow_imbalance"], 0)
+
+    def test_executed_flow_distinguishes_empty_failed_and_truncated_intervals(self):
+        tracker = OrderBookObservationTracker(window_seconds=60)
+        self.assertTrue(
+            tracker.observe("BTCUSDT", depth(100_000), [], captured_at_ms=100_000)
+            ["executed_flow"]["window_complete"]
+        )
+        tracker.observe("BTCUSDT", depth(110_000), None, captured_at_ms=110_000)
+        rows = trades(115_000, buy=1) * 1000
+        flow = tracker.observe(
+            "BTCUSDT", depth(120_000), rows, captured_at_ms=120_000
+        )["executed_flow"]
+        self.assertEqual(
+            [(item["provider_available"], item["trade_rows"], item["possibly_truncated"])
+             for item in flow["intervals"]],
+            [(True, 0, False), (False, 0, False), (True, 1000, True)],
+        )
+        self.assertEqual(flow["window_duration_ms"], 80_001)
+        self.assertFalse(flow["window_complete"])
+        self.assertTrue(flow["possibly_truncated"])
+
     def test_tracker_builds_compact_dynamic_evidence(self):
         summary = ready_observation()
 
@@ -199,6 +240,26 @@ class OrderBookObservationTests(unittest.TestCase):
                 traces_by_id["LIB-CAND-ORDERBOOK-IMBALANCE-001"]["status"],
                 "evaluated_shadow",
             )
+            self.assertEqual(
+                traces_by_id["LIB-CAND-ORDERBOOK-IMBALANCE-001"]["outputs"]["executed_flow"]["intervals"],
+                live_context["order_book_observation"]["executed_flow"]["intervals"],
+            )
+
+        # A prior bulky trace can exhaust a scan's budget before reaching the book trace.
+        traces = run["stage_rule_traces"]
+        traces["intraday_short"].insert(0, {"outputs": {"oversized": "x" * 50_000}})
+        compact = autonomous_contest._compact_observations({"snapshot": {
+            "stage_rule_traces": traces,
+            "order_book_observation": summary,
+        }})
+        self.assertLessEqual(
+            len(autonomous_contest._json(compact).encode()),
+            autonomous_contest.OBSERVATIONAL_JSON_BYTE_BUDGET,
+        )
+        self.assertEqual(
+            compact["order_book"]["executed_flow"]["intervals"],
+            live_context["order_book_observation"]["executed_flow"]["intervals"],
+        )
 
         learning = app.v09_predictive_rule_learning_snapshot(
             {
@@ -251,6 +312,13 @@ class OrderBookObservationTests(unittest.TestCase):
         depth_loader.assert_called_once_with("BTCUSDT", 100)
         self.assertEqual(trade_loader.call_args.args, ("BTCUSDT", 1000))
         self.assertEqual(trade_loader.call_args.kwargs["end_time_ms"], 100_000)
+
+        with unittest.mock.patch.object(operation_worker.market_data, "get_futures_json_optional", return_value=None):
+            missing, failures = operation_worker.collect_order_book_observations(
+                operation_worker.WorkerState(), {"BTCUSDT"}, 100_000, depth_loader=depth_loader,
+            )
+        self.assertEqual(failures, 0)
+        self.assertFalse(missing["BTCUSDT"]["executed_flow"]["intervals"][0]["provider_available"])
 
     def test_database_publication_replaces_one_row_and_freshness_is_explicit(self):
         summary = ready_observation()

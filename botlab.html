@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Laboratorio de bots</title>
+    <link rel="stylesheet" href="/static/styles.css?v=20260914-engine-version-v1">
+    <style>
+      .bl-shell { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; color: var(--ink); }
+      .bl-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+      .bl-head h1 { margin: 0; font-size: 28px; }
+      .bl-head a { color: var(--price); text-decoration: none; font-weight: 600; }
+      .bl-sub { color: var(--muted); margin: 0 0 20px; max-width: 70ch; line-height: 1.5; }
+      .bl-status { font-size: 13px; color: var(--muted); }
+      .bl-status strong { color: var(--ink); }
+      .bl-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 18px; box-shadow: var(--shadow); }
+      .bl-panel h2 { margin: 0 0 12px; font-size: 18px; }
+      .bl-table-wrap { overflow-x: auto; }
+      .bl-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+      .bl-table th, .bl-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+      .bl-table th:first-child, .bl-table td:first-child { text-align: left; }
+      .bl-table th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+      .bl-table tbody tr.bl-row { cursor: pointer; }
+      .bl-table tbody tr.bl-row:hover, .bl-table tbody tr.bl-selected { background: rgba(31, 122, 140, .07); }
+      .bl-pos { color: var(--target); } .bl-neg { color: var(--risk); }
+      .bl-tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
+      .bl-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+      .bl-chart svg { width: 100%; height: 300px; display: block; }
+      .bl-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); margin-top: 8px; }
+      .bl-note { font-size: 13px; color: var(--muted); line-height: 1.5; }
+      .bl-empty { color: var(--muted); padding: 24px 8px; text-align: center; }
+      .bl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+      .bl-kpi { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+      .bl-kpi span { display: block; font-size: 12px; color: var(--muted); } .bl-kpi strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+    </style>
+  </head>
+  <body>
+    <main class="bl-shell">
+      <div class="bl-head">
+        <h1>Laboratorio de bots</h1>
+        <a href="/">← Volver al simulador</a>
+      </div>
+      <p class="bl-sub">Bots que siguen en vivo las estrategias validadas en el laboratorio, con <strong>dinero simulado</strong>, precios reales de Binance, comisiones de Kraken y funding. Sirve para observarlas; las decisiones se toman con las pruebas registradas del laboratorio.</p>
+      <p class="bl-status" id="blStatus">Cargando…</p>
+
+      <section class="bl-panel">
+        <h2>Comparativa</h2>
+        <div class="bl-table-wrap">
+          <table class="bl-table">
+            <thead><tr>
+              <th>Bot</th><th>Riesgo/op.</th><th>Capital</th><th>Rentab.</th><th>Caída máx.</th>
+              <th>Cerradas</th><th>% ganadoras</th><th>Comisiones</th><th>Funding</th><th>Abiertas (L/S)</th>
+            </tr></thead>
+            <tbody id="blRows"><tr><td colspan="10" class="bl-empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="bl-note">Pulsa un bot para ver sus posiciones. "Caída máx." es la mayor bajada desde un máximo del capital. La referencia "mantener BTC" compra BTC al inicio y no hace nada más.</p>
+      </section>
+
+      <section class="bl-panel bl-chart">
+        <h2>Evolución del capital</h2>
+        <div id="blChart"><p class="bl-empty">Todavía no hay datos.</p></div>
+        <div class="bl-legend" id="blLegend"></div>
+      </section>
+
+      <section class="bl-panel" id="blDetail" hidden>
+        <h2 id="blDetailTitle">Detalle</h2>
+        <p class="bl-note" id="blDetailDesc"></p>
+        <div class="bl-grid" id="blKpis"></div>
+        <h2>Posiciones abiertas</h2>
+        <div class="bl-table-wrap"><table class="bl-table">
+          <thead><tr><th>Par</th><th>Lado</th><th>Entrada</th><th>Precio</th><th>SL</th><th>TP</th><th>Nocional</th><th>Precio actual</th><th>Resultado</th></tr></thead>
+          <tbody id="blOpen"></tbody>
+        </table></div>
+        <h2 style="margin-top:18px">Operaciones cerradas (últimas 300)</h2>
+        <div class="bl-table-wrap"><table class="bl-table">
+          <thead><tr><th>Par</th><th>Lado</th><th>Entrada</th><th>Salida</th><th>Motivo</th><th>Precio entrada</th><th>Precio salida</th><th>Comisiones</th><th>Funding</th><th>Neto</th></tr></thead>
+          <tbody id="blClosed"></tbody>
+        </table></div>
+      </section>
+    </main>
+    <script src="/static/botlab.js?v=20261204-botlab-v1"></script>
+  </body>
+</html>

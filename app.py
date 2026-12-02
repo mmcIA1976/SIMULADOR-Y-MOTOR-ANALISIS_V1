@@ -712,6 +712,16 @@ def index() -> FileResponse:
     return FileResponse(APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/laboratorio-bots")
+def botlab_page() -> FileResponse:
+    return FileResponse(APP_DIR / "botlab.html", headers={"Cache-Control": "no-store"})
+
+
+from botlab.api import make_router as make_botlab_router  # noqa: E402  (read-only bot laboratory)
+
+app.include_router(make_botlab_router(current_user, connect, SESSION_COOKIE))
+
+
 @app.get("/api/version")
 def version_info() -> dict:
     return {
@@ -738,7 +748,7 @@ def operation_worker_status() -> dict:
 
 @app.get("/static/{asset_name}")
 def static_asset(asset_name: str) -> FileResponse:
-    allowed_assets = {"app.js", "styles.css"}
+    allowed_assets = {"app.js", "styles.css", "botlab.js"}
     if asset_name not in allowed_assets:
         raise HTTPException(status_code=404, detail="Asset no encontrado")
     return FileResponse(APP_DIR / asset_name, headers={"Cache-Control": "no-store"})

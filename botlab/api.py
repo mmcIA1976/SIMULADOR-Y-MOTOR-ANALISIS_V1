@@ -1,0 +1,87 @@
+"""Read-only API of the online bot laboratory. Requires a logged-in user, like the rest of the app."""
+from __future__ import annotations
+
+import math
+
+from fastapi import APIRouter, Cookie, HTTPException
+
+from .bots import BOTS
+from .store import TABLES
+
+ORDER = {b['id']: k for k, b in enumerate(BOTS)}
+
+
+def max_drawdown(values):
+    peak, worst = None, 0.0
+    for v in values:
+        peak = v if peak is None or v > peak else peak
+        if peak and peak > 0: worst = max(worst, (peak - v) / peak)
+    return worst
+
+
+def _num(x):
+    return None if x is None or (isinstance(x, float) and not math.isfinite(x)) else float(x)
+
+
+def make_router(current_user, connect, session_cookie):
+    router = APIRouter()
+
+    def available(db):
+        rows = db.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'").fetchall()
+        return set(TABLES) <= {r['table_name'] for r in rows}
+
+    @router.get('/api/botlab/overview')
+    def overview(session_token: str | None = Cookie(default=None, alias=session_cookie)) -> dict:
+        current_user(session_token)
+        with connect() as db:
+            if not available(db): return dict(available=False, bots=[])
+            bots = db.execute("SELECT id, name, description, start_at, capital, risk_label, validation, status FROM botlab_bots ORDER BY created_at, id").fetchall()
+            out = []
+            bots = sorted(bots, key=lambda b: ORDER.get(b['id'], len(ORDER)))
+            for b in bots:
+                eq = db.execute("SELECT day, equity FROM botlab_equity WHERE bot_id = ? ORDER BY day", (b['id'],)).fetchall()
+                agg = db.execute("""SELECT count(*) AS n, count(*) FILTER (WHERE net_pnl > 0) AS wins, coalesce(sum(net_pnl), 0) AS net,
+                                           coalesce(sum(fees), 0) AS fees, coalesce(sum(funding), 0) AS funding
+                                    FROM botlab_positions WHERE bot_id = ? AND status = 'closed'""", (b['id'],)).fetchone()
+                op = db.execute("""SELECT count(*) AS n, count(*) FILTER (WHERE side = 'long') AS longs, coalesce(sum(unrealised), 0) AS unreal
+                                   FROM botlab_positions WHERE bot_id = ? AND status = 'open'""", (b['id'],)).fetchone()
+                values = [float(r['equity']) for r in eq]
+                capital = float(b['capital'])
+                equity = values[-1] if values else capital
+                out.append(dict(id=b['id'], name=b['name'], description=b['description'], risk_label=b['risk_label'],
+                                validation=b['validation'], status=b['status'], start_at=b['start_at'].isoformat() if b['start_at'] else None,
+                                capital=capital, equity=equity, return_pct=100 * (equity / capital - 1),
+                                max_drawdown=100 * max_drawdown([capital] + values), closed_trades=int(agg['n'] or 0),
+                                win_rate=(100 * int(agg['wins']) / int(agg['n'])) if agg['n'] else None,
+                                net_closed=_num(agg['net']), fees=_num(agg['fees']), funding=_num(agg['funding']),
+                                open_positions=int(op['n'] or 0), open_long=int(op['longs'] or 0), unrealised=_num(op['unreal']),
+                                curve=[dict(day=r['day'].isoformat(), equity=float(r['equity'])) for r in eq]))
+            run = db.execute("SELECT status, finished_at, last_candle_at FROM botlab_runs ORDER BY id DESC LIMIT 1").fetchone()
+            last_ok = db.execute("SELECT finished_at, last_candle_at FROM botlab_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1").fetchone()
+        iso = lambda r, k: r[k].isoformat() if r and r[k] else None
+        return dict(available=True, bots=out,
+                    last_run=dict(status=run['status'] if run else None, finished_at=iso(run, 'finished_at')),
+                    last_ok=dict(finished_at=iso(last_ok, 'finished_at'), last_candle_at=iso(last_ok, 'last_candle_at')))
+
+    @router.get('/api/botlab/bots/{bot_id}')
+    def bot_detail(bot_id: str, session_token: str | None = Cookie(default=None, alias=session_cookie)) -> dict:
+        current_user(session_token)
+        with connect() as db:
+            if not available(db): return dict(available=False)
+            b = db.execute("SELECT id, name, description, start_at, capital, risk_label, validation, status FROM botlab_bots WHERE id = ?", (bot_id,)).fetchone()
+            if b is None: raise HTTPException(status_code=404, detail='Bot no encontrado')
+            cols = """symbol, side, entry_at, entry_price, tp_price, sl_price, notional, risk, status, exit_at, exit_price, reason,
+                      gross_pnl, fees, funding, net_pnl, mark_price, unrealised"""
+            open_rows = db.execute(f"SELECT {cols} FROM botlab_positions WHERE bot_id = ? AND status = 'open' ORDER BY entry_at", (bot_id,)).fetchall()
+            closed_rows = db.execute(f"SELECT {cols} FROM botlab_positions WHERE bot_id = ? AND status = 'closed' ORDER BY exit_at DESC LIMIT 300", (bot_id,)).fetchall()
+            eq = db.execute("SELECT day, equity, open_positions FROM botlab_equity WHERE bot_id = ? ORDER BY day", (bot_id,)).fetchall()
+
+        def row(r):
+            d = dict(r)
+            for k in ('entry_at', 'exit_at'): d[k] = d[k].isoformat() if d.get(k) else None
+            return d
+        return dict(available=True, bot=dict(b, start_at=b['start_at'].isoformat() if b['start_at'] else None),
+                    open=[row(r) for r in open_rows], closed=[row(r) for r in closed_rows],
+                    curve=[dict(day=r['day'].isoformat(), equity=float(r['equity']), open_positions=r['open_positions']) for r in eq])
+
+    return router

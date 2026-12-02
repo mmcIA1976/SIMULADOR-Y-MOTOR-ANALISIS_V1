@@ -1,0 +1,171 @@
+"""Online bot laboratory: incremental runs must equal the lab simulator's single run."""
+from collections import Counter
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+import unittest
+
+import numpy as np
+
+from botlab import bots, engine
+from botlab import strategy_sim as sim
+
+LAB = Path(__file__).resolve().parents[2].parent / 'trading_lab' / 'lab'
+DAY = 288
+
+
+def synthetic_market(days=170, seed=7):
+    rng = np.random.default_rng(seed)
+    n = days * DAY
+    start = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    times = start + np.arange(n, dtype=np.int64) * sim.STEP
+    o, h, l, c = {}, {}, {}, {}
+    for k, s in enumerate(bots.SYMBOLS):
+        regime = np.repeat(rng.normal(0, 0.00012, n // (DAY * 20) + 1), DAY * 20)[:n]
+        r = regime + rng.normal(0, 0.002, n)
+        close = 100 * (k + 1) * np.exp(np.cumsum(r))
+        opn = np.concatenate([[close[0]], close[:-1]])
+        wig = np.abs(rng.normal(0, 0.0015, n))
+        o[s], c[s] = opn, close
+        h[s], l[s] = np.maximum(opn, close) * (1 + wig), np.minimum(opn, close) * (1 - wig)
+    o['INJUSDT'][DAY * 100 + 7] = np.nan                       # a missing candle
+    for d in (h, l, c): d['INJUSDT'][DAY * 100 + 7] = np.nan
+    ft = start + np.arange(0, n * sim.STEP, 8 * 3_600_000, dtype=np.int64) + 5
+    funding = {s: (ft, rng.normal(0.00005, 0.0002, len(ft))) for s in bots.SYMBOLS}
+    return sim.Market(times, o, h, l, c, tuple(bots.SYMBOLS), funding, {})
+
+
+def full_run(m, bot, start_ms, end_i):
+    cfg = sim.Config(**{**bot['sim'], 'start': datetime.fromtimestamp(start_ms / 1000, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'),
+                        'end': datetime.fromtimestamp(m.time(end_i) / 1000, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')})
+    strat = engine.build_strategy(bot); strat.prepare(m)
+    return sim.simulate(m, strat, cfg)['trades']
+
+
+def incremental_run(m, bot, start_ms, end_i, every_candles):
+    state = dict(start_ms=start_ms, last_decision_ms=start_ms - 1, closed_net=0.0, open=[])
+    closed = []
+    first_i = m.index(start_ms)
+    for now_i in range(first_i, end_i + 1, every_candles):
+        a = max(0, m.index(engine.window_start_ms(state, m.time(now_i))))
+        out = engine.step(engine.window(m, a, now_i), bot, state)
+        closed += out['closed']
+        keep = ('symbol', 'side', 'entry_ms', 'entry', 'tp_px', 'sl_px', 'notional', 'hold_i', 'policy', 'flip_days', 'risk', 'tag', 'sigma')
+        state = dict(start_ms=start_ms, last_decision_ms=out['last_decision_ms'], closed_net=out['closed_net'],
+                     open=[{k: p[k] for k in keep} for p in out['open']])
+    return closed, state
+
+
+def key(t, m):
+    exit_ms = t['exit_ms'] if 'exit_ms' in t else m.time(t['exit_i']) + (0 if t['reason'] == 'flip' else sim.STEP)
+    entry_ms = t['entry_ms'] if 'entry_ms' in t else m.time(t['entry_i'])
+    # sigma comes from cumulative sums: a different window start changes only the last floating-point digits
+    return (t['symbol'], t['side'], int(entry_ms), int(exit_ms), round(float(t['entry']), 6), round(float(t['exit']), 6),
+            t['reason'], round(float(t['notional']), 4), round(float(t['net_pnl']), 4))
+
+
+class EquivalenceTests(unittest.TestCase):
+    def check(self, bot_id, every):
+        m = synthetic_market()
+        bot = bots.BY_ID[bot_id]
+        start_ms, end_i = m.time(DAY * 70), len(m.times) - 1
+        full = full_run(m, bot, start_ms, end_i)
+        closed, state = incremental_run(m, bot, start_ms, end_i, every)
+        # compare trades that the full run closed before the last incremental instant
+        last_now = m.index(start_ms) + ((end_i - m.index(start_ms)) // every) * every
+        expected = sorted(key(t, m) for t in full if t['exit_i'] <= last_now and t['reason'] != 'end_of_data')
+        got = sorted(key(t, m) for t in closed)
+        self.assertGreater(len(expected), 20)
+        self.assertEqual(got, expected)
+
+    def test_c1_hourly(self): self.check('c1', 12)
+    def test_c1e_every_5h(self): self.check('c1e', 60)
+    def test_c1f_flip_exits_hourly(self): self.check('c1f', 12)
+    def test_aggressive_and_filter(self):
+        self.check('c1e-agresivo', 36)
+        self.check('c1e-filtro', 36)
+
+
+class SyncTests(unittest.TestCase):
+    @unittest.skipUnless(LAB.exists(), 'trading lab not present on this machine')
+    def test_strategy_code_is_identical_to_the_lab(self):
+        for name in ('strategy_sim.py', 'strategy_library.py'):
+            here = (Path(__file__).resolve().parents[1] / 'botlab' / name).read_bytes()
+            self.assertEqual(sha256(here).hexdigest(), sha256((LAB / name).read_bytes()).hexdigest(), name)
+
+    def test_roster(self):
+        self.assertEqual([b['id'] for b in bots.BOTS], ['c1', 'c1e', 'c1f', 'c1e-prudente', 'c1e-agresivo', 'c1e-filtro'])
+        self.assertEqual(bots.C1E['stagger_cycle_days'], 14)
+        self.assertEqual(bots.C1F['flip_lookback_days'], 28)
+        self.assertTrue(all(b['sim']['max_leverage'] <= 2 for b in bots.BOTS))
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class ApiTests(unittest.TestCase):
+    def router(self, tables=()):
+        from contextlib import contextmanager
+        from fastapi import HTTPException
+        from botlab import api
+
+        class Rows:
+            def __init__(self, rows): self.rows = rows
+            def fetchall(self): return self.rows
+            def fetchone(self): return self.rows[0] if self.rows else None
+
+        class FakeDB:
+            def execute(self, q, params=()):
+                if 'information_schema' in q: return Rows([dict(table_name=t) for t in tables])
+                return Rows([])
+
+        @contextmanager
+        def connect(): yield FakeDB()
+
+        def current_user(token):
+            if not token: raise HTTPException(status_code=401, detail='No autenticado')
+            return dict(id=1)
+        r = api.make_router(current_user, connect, 'cookie')
+        return {route.path: route.endpoint for route in r.routes}
+
+    def test_requires_session(self):
+        from fastapi import HTTPException
+        ep = self.router()['/api/botlab/overview']
+        with self.assertRaises(HTTPException) as ctx: ep(session_token=None)
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    def test_not_available_without_tables(self):
+        self.assertEqual(self.router()['/api/botlab/overview'](session_token='x'), dict(available=False, bots=[]))
+
+    def test_empty_lab(self):
+        from botlab.store import TABLES
+        out = self.router(TABLES)['/api/botlab/overview'](session_token='x')
+        self.assertTrue(out['available']); self.assertEqual(out['bots'], [])
+
+    def test_max_drawdown(self):
+        from botlab.api import max_drawdown
+        self.assertAlmostEqual(max_drawdown([1000, 1100, 990, 1200, 1080]), 0.1)
+
+
+class RunnerHelpersTests(unittest.TestCase):
+    def test_market_uses_last_candle_common_to_all_symbols(self):
+        from botlab import binance
+        t0 = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        a = {t0 + k * sim.STEP: (1, 1, 1, 1) for k in range(10)}
+        b = {t0 + k * sim.STEP: (2, 2, 2, 2) for k in range(8)}
+        m = binance.build_market({'BTCUSDT': a, 'ETHUSDT': b}, {}, t0)
+        self.assertEqual(len(m.times), 8)
+
+    def test_fetch_keeps_only_closed_candles(self):
+        from botlab import binance
+        t0 = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        now = t0 + 3 * sim.STEP + 100            # candle t0+3 is still forming
+        rows = [[t0 + k * sim.STEP, 1, 2, 0.5, 1.5, 0, t0 + (k + 1) * sim.STEP - 1] for k in range(4)]
+        got = binance.fetch_closed_candles('BTCUSDT', t0, now, get_klines=lambda *a, **k: rows)
+        self.assertEqual(sorted(got), [t0, t0 + sim.STEP, t0 + 2 * sim.STEP])
+
+    def test_new_bots_start_next_midnight(self):
+        from botlab import runner
+        t = int(datetime(2026, 12, 4, 15, 30, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(runner.next_midnight_ms(t), int(datetime(2026, 12, 5, tzinfo=timezone.utc).timestamp() * 1000))

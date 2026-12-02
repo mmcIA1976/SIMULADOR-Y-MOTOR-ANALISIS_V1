@@ -90,9 +90,7 @@ class SyncTests(unittest.TestCase):
     @unittest.skipUnless(LAB.exists(), 'trading lab not present on this machine')
     def test_strategy_code_is_identical_to_the_lab(self):
         for name in ('strategy_sim.py', 'strategy_library.py'):
-            norm = lambda path: path.read_bytes().replace(b'
-', b'
-')      # git may convert line endings
+            norm = lambda path: path.read_bytes().replace(bytes([13, 10]), bytes([10]))      # git may convert line endings
             here = norm(Path(__file__).resolve().parents[1] / 'botlab' / name)
             self.assertEqual(sha256(here).hexdigest(), sha256(norm(LAB / name)).hexdigest(), name)
 

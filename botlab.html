@@ -24,6 +24,9 @@
       .bl-table tbody tr.bl-row:hover, .bl-table tbody tr.bl-selected { background: rgba(31, 122, 140, .07); }
       .bl-pos { color: var(--target); } .bl-neg { color: var(--risk); }
       .bl-tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
+      .bl-exp { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+      .bl-exp-dentro { background: rgba(31,157,104,.12); color: var(--target); } .bl-exp-por_debajo { background: rgba(214,75,75,.12); color: var(--risk); }
+      .bl-exp-por_encima { background: rgba(31,122,140,.12); color: var(--price); } .bl-exp-demasiado_pronto, .bl-exp-sin_referencia { background: rgba(101,112,102,.1); color: var(--muted); }
       .bl-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
       .bl-chart svg { width: 100%; height: 300px; display: block; }
       .bl-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); margin-top: 8px; }
@@ -49,12 +52,13 @@
           <table class="bl-table">
             <thead><tr>
               <th>Bot</th><th>Riesgo/op.</th><th>Capital</th><th>Rentab.</th><th>Caída máx.</th>
-              <th>Cerradas</th><th>% ganadoras</th><th>Comisiones</th><th>Funding</th><th>Abiertas (L/S)</th>
+              <th>Frente a lo esperado</th><th>Cerradas</th><th>% ganadoras</th><th>Comisiones</th><th>Funding</th><th>Abiertas (L/S)</th>
             </tr></thead>
-            <tbody id="blRows"><tr><td colspan="10" class="bl-empty">Cargando…</td></tr></tbody>
+            <tbody id="blRows"><tr><td colspan="11" class="bl-empty">Cargando…</td></tr></tbody>
           </table>
         </div>
         <p class="bl-note">Pulsa un bot para ver sus posiciones. "Caída máx." es la mayor bajada desde un máximo del capital. La referencia "mantener BTC" compra BTC al inicio y no hace nada más.</p>
+        <p class="bl-note"><strong>Frente a lo esperado:</strong> compara cada bot con lo que fue normal para él en el histórico 2020–2026 durante el mismo plazo (30, 90, 180 o 365 días). "Dentro" es lo habitual, aunque vaya en pérdidas: perder en un mes concreto ocurre casi la mitad de las veces. "Por debajo" significa peor que el 95 % de los periodos históricos, o una caída mayor de lo habitual: es la señal de alerta.</p>
       </section>
 
       <section class="bl-panel bl-chart">

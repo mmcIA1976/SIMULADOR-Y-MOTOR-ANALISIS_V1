@@ -170,3 +170,43 @@ class RunnerHelpersTests(unittest.TestCase):
         from botlab import runner
         t = int(datetime(2026, 12, 4, 15, 30, tzinfo=timezone.utc).timestamp() * 1000)
         self.assertEqual(runner.next_midnight_ms(t), int(datetime(2026, 12, 5, tzinfo=timezone.utc).timestamp() * 1000))
+
+
+class ExpectationTests(unittest.TestCase):
+    EXP = {'bots': {'c1': {'bands': {
+        '30': {'return_pct': {'5': -4, '25': -1, '50': 0.5, '75': 3, '95': 8}, 'max_drawdown_pct': {'5': 1, '25': 2, '50': 3, '75': 4, '95': 6}},
+        '90': {'return_pct': {'5': -7, '25': -1, '50': 3, '75': 7, '95': 12}, 'max_drawdown_pct': {'5': 2, '25': 3, '50': 5, '75': 7, '95': 9}}}}}}
+
+    def test_statuses(self):
+        from botlab.api import expectation
+        self.assertEqual(expectation('c1', 10, -2, 1, self.EXP)['status'], 'demasiado_pronto')
+        self.assertEqual(expectation('c1', 45, -2, 3, self.EXP)['status'], 'dentro')            # losing but normal
+        self.assertEqual(expectation('c1', 45, -5, 3, self.EXP)['status'], 'por_debajo')
+        self.assertEqual(expectation('c1', 45, 1, 7, self.EXP)['status'], 'por_debajo')        # drawdown beyond p95
+        self.assertEqual(expectation('c1', 100, 13, 4, self.EXP)['horizon_days'], 90)
+        self.assertEqual(expectation('c1', 100, 13, 4, self.EXP)['status'], 'por_encima')
+        self.assertEqual(expectation('zz', 100, 0, 0, self.EXP)['status'], 'sin_referencia')
+
+    def test_shipped_expectations_cover_every_bot(self):
+        from botlab.api import EXPECTATIONS
+        self.assertEqual(set(EXPECTATIONS['bots']), {b['id'] for b in bots.BOTS})
+        self.assertEqual(EXPECTATIONS['horizons_days'], [30, 90, 180, 365])
+
+    @unittest.skipUnless((LAB.parent / 'data' / 'botlab_expectations.json').exists(), 'trading lab data not present')
+    def test_expectations_equal_the_lab_study(self):
+        import json
+        here = json.loads((Path(__file__).resolve().parents[1] / 'botlab' / 'expectations.json').read_text(encoding='utf-8'))
+        lab = json.loads((LAB.parent / 'data' / 'botlab_expectations.json').read_text(encoding='utf-8'))
+        self.assertEqual(here, lab)
+
+
+class BandInterpolationTests(unittest.TestCase):
+    def test_interpolates_between_horizons(self):
+        from botlab.api import band_for_days
+        bands = ExpectationTests.EXP['bots']['c1']['bands']
+        b, h = band_for_days(bands, 60)                  # halfway between 30 and 90
+        self.assertEqual(h, 60)
+        self.assertAlmostEqual(b['return_pct']['95'], 10.0)
+        self.assertAlmostEqual(b['max_drawdown_pct']['95'], 7.5)
+        self.assertEqual(band_for_days(bands, 29), (None, 30))
+        self.assertEqual(band_for_days(bands, 400)[1], 90)

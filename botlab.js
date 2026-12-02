@@ -9,6 +9,15 @@
     : `<span class="${v > 0 ? "bl-pos" : v < 0 ? "bl-neg" : ""}">${v > 0 ? "+" : ""}${fmt(v, d)}${suffix}</span>`;
   const date = (iso) => iso ? new Date(iso).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) + " UTC" : "–";
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const EXP_LABEL = { dentro: "Dentro de lo esperado", por_debajo: "Por debajo de lo esperado", por_encima: "Por encima de lo esperado",
+    demasiado_pronto: "Demasiado pronto", sin_referencia: "Sin referencia" };
+  const expTag = (e) => e ? `<span class="bl-exp bl-exp-${esc(e.status)}" title="${esc(expTitle(e))}">${esc(EXP_LABEL[e.status] || e.status)}</span>` : "–";
+  function expTitle(e) {
+    if (!e) return "";
+    if (e.status === "demasiado_pronto") return `Faltan datos: la primera comparación es a los ${e.min_days} días.`;
+    if (e.status === "sin_referencia") return "Este bot no tiene bandas históricas.";
+    return `Plazo ${e.horizon_days} días · rentabilidad habitual ${fmt(e.return_p5, 1)} % a ${fmt(e.return_p95, 1)} % (mediana ${fmt(e.return_p50, 1)} %) · caída habitual hasta ${fmt(e.drawdown_p95, 1)} %`;
+  }
   let state = { bots: [], selected: null };
 
   async function getJSON(url) {
@@ -39,6 +48,7 @@
         <td>${fmt(b.equity)}</td>
         <td>${signed(b.return_pct, 2, " %")}</td>
         <td>${ref ? "–" : fmt(b.max_drawdown, 1) + " %"}</td>
+        <td style="text-align:left">${ref ? "–" : expTag(b.expected)}</td>
         <td>${ref ? "–" : b.closed_trades}</td>
         <td>${b.win_rate === null || ref ? "–" : fmt(b.win_rate, 0) + " %"}</td>
         <td>${ref ? "–" : fmt(b.fees)}</td>
@@ -46,7 +56,7 @@
         <td>${ref ? "–" : `${b.open_positions} (${b.open_long}/${b.open_positions - b.open_long})`}</td>
       </tr>`;
     });
-    $("blRows").innerHTML = rows.join("") || `<tr><td colspan="10" class="bl-empty">Sin bots todavía.</td></tr>`;
+    $("blRows").innerHTML = rows.join("") || `<tr><td colspan="11" class="bl-empty">Sin bots todavía.</td></tr>`;
     document.querySelectorAll("#blRows tr.bl-row").forEach((tr) => tr.addEventListener("click", () => selectBot(tr.dataset.id)));
   }
 
@@ -87,7 +97,8 @@
     $("blKpis").innerHTML = [
       ["Capital", fmt(ov.equity)], ["Rentabilidad", signed(ov.return_pct, 2, " %")], ["Caída máxima", fmt(ov.max_drawdown, 1) + " %"],
       ["Neto cerrado", signed(ov.net_closed)], ["No realizado", signed(ov.unrealised)], ["% ganadoras", ov.win_rate === null ? "–" : fmt(ov.win_rate, 0) + " %"],
-    ].map(([k, v]) => `<div class="bl-kpi"><span>${k}</span><strong>${v}</strong></div>`).join("");
+    ].map(([k, v]) => `<div class="bl-kpi"><span>${k}</span><strong>${v}</strong></div>`).join("")
+      + (ov.expected ? `<div class="bl-kpi" style="grid-column: 1 / -1"><span>Frente a lo esperado</span><strong style="font-size:15px">${expTag(ov.expected)}</strong><div class="bl-note" style="margin-top:6px">${esc(expTitle(ov.expected))}</div></div>` : "");
     $("blOpen").innerHTML = data.open.map((p) => `<tr>
       <td>${esc(p.symbol.replace("USDT", ""))}</td><td>${p.side === "long" ? "LONG" : "SHORT"}</td><td>${date(p.entry_at)}</td>
       <td>${fmt(p.entry_price, 4)}</td><td>${fmt(p.sl_price, 4)}</td><td>${fmt(p.tp_price, 4)}</td><td>${fmt(p.notional)}</td>

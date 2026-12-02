@@ -445,6 +445,7 @@ class OperationObservationLearningTests(unittest.TestCase):
                 return {
                     "id": 541,
                     "user_id": 3,
+                    "symbol": "BTCUSDT",
                     "status": "OPEN",
                     "mode": "contest",
                     "contest_season_id": 1,
@@ -461,6 +462,7 @@ class OperationObservationLearningTests(unittest.TestCase):
         with (
             patch.dict(app_namespace, {"connect": fake_connect}),
             patch("app.current_user", return_value={"id": 3}),
+            patch("app.require_fresh_worker_market_price", return_value={"price": 100.0, "captured_at": "t"}),
             patch("app.load_limit_operation_context", return_value={}),
             patch("app.operation_evaluation_expires_at", return_value=datetime.now(timezone.utc)),
             patch("app.approximate_pnl", return_value=1.25),

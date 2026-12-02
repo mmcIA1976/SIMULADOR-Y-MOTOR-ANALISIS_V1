@@ -6,12 +6,13 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Cookie, FastAPI, HTTPException, Response
+from fastapi import Cookie, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -110,7 +111,7 @@ from operation_observation_learning import (
     update_active_observation_interval,
 )
 from predictive_rule_library import rule_metadata
-from security import create_token, hash_password, read_token, verify_password
+from security import create_token, hash_password, is_production, read_token, require_safe_secret, verify_password
 from versioning import (
     APP_SEMVER,
     APP_VERSION,
@@ -243,7 +244,8 @@ class CreateOperationPayload(TradePayload):
 
 
 class CloseOperationPayload(BaseModel):
-    close_price: float = Field(gt=0)
+    # Informational only: the server prices manual closes with the worker quote.
+    close_price: float | None = Field(default=None, gt=0)
     close_reason: str = Field(default="manual", min_length=2, max_length=40)
     post_emotion: str | None = Field(default=None, max_length=40)
     plan_followed: str | None = Field(default=None, max_length=40)
@@ -638,12 +640,14 @@ def set_session_cookie(response: Response, user_id: int) -> None:
         create_token(user_id),
         httponly=True,
         samesite="lax",
+        secure=is_production(),
         max_age=60 * 60 * 24 * 7,
     )
 
 
 @app.on_event("startup")
 def startup() -> None:
+    require_safe_secret()
     if runtime_database_bootstrap_enabled():
         init_db()
         with connect() as db:
@@ -787,11 +791,56 @@ def avatar_asset(file_name: str, v: str = "") -> Response:
     )
 
 
+LOGIN_USER_LIMIT = (10, 15 * 60)    # failed attempts per username / window seconds
+LOGIN_IP_LIMIT = (30, 15 * 60)      # failed attempts per client IP
+REGISTER_IP_LIMIT = (5, 60 * 60)    # new accounts per client IP
+MIN_NEW_PASSWORD_LENGTH = 10
+
+
+class AttemptLimiter:
+    """In-process sliding window (single web replica). Restarts reset it; that is acceptable."""
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.events, self.lock = clock, {}, threading.Lock()
+
+    def _recent(self, key, window):
+        now = self.clock()
+        kept = [t for t in self.events.get(key, []) if now - t < window]
+        self.events[key] = kept
+        return kept
+
+    def check(self, limits):
+        with self.lock:
+            for kind, value, (maximum, window) in limits:
+                if len(self._recent((kind, value), window)) >= maximum:
+                    raise HTTPException(status_code=429, detail="Demasiados intentos. Espera unos minutos y vuelve a probar.")
+
+    def record(self, keys):
+        with self.lock:
+            now = self.clock()
+            for kind, value in keys:
+                self.events.setdefault((kind, value), []).append(now)
+
+
+AUTH_LIMITER = AttemptLimiter()
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @app.post("/api/auth/register")
-def register(payload: AuthPayload, response: Response) -> dict:
+def register(payload: AuthPayload, response: Response, request: Request) -> dict:
     username = payload.username.strip().lower()
     if not username:
         raise HTTPException(status_code=400, detail="Nombre de usuario requerido")
+    if len(payload.password) < MIN_NEW_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"La contrasena debe tener al menos {MIN_NEW_PASSWORD_LENGTH} caracteres")
+    ip = client_ip(request)
+    AUTH_LIMITER.check([("register_ip", ip, REGISTER_IP_LIMIT)])
+    AUTH_LIMITER.record([("register_ip", ip)])
     try:
         with connect() as db:
             cursor = db.execute(
@@ -808,12 +857,15 @@ def register(payload: AuthPayload, response: Response) -> dict:
 
 
 @app.post("/api/auth/login")
-def login(payload: AuthPayload, response: Response) -> dict:
+def login(payload: AuthPayload, response: Response, request: Request) -> dict:
     username = payload.username.strip().lower()
+    ip = client_ip(request)
+    AUTH_LIMITER.check([("login_user", username, LOGIN_USER_LIMIT), ("login_ip", ip, LOGIN_IP_LIMIT)])
     with connect() as db:
         row = db.execute("SELECT id, username, password_hash, avatar_path, avatar_mime_type, avatar_updated_at FROM users WHERE username = ?", (username,)).fetchone()
     user = row_to_dict(row)
     if user is None or not verify_password(payload.password, user["password_hash"]):
+        AUTH_LIMITER.record([("login_user", username), ("login_ip", ip)])
         raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
     set_session_cookie(response, int(user["id"]))
     return public_user({
@@ -1214,6 +1266,29 @@ def sampled_market_history_points(
     return [points_by_bucket[bucket] for bucket in sorted(points_by_bucket)]
 
 
+MARKET_HISTORY_CACHE_SECONDS = 30.0
+MARKET_HISTORY_CACHE_MAX = 256
+_market_history_cache: dict[tuple, tuple[float, list]] = {}
+_market_history_lock = threading.Lock()
+
+
+def cached_market_history_klines(symbol: str, limit: int, end_time_ms: int | None, *, loader=None, now=None) -> list:
+    """Public endpoint: identical requests within 30 s reuse one Binance call."""
+    loader = loader or (lambda s, l, e: market_data.get_klines(s, "1m", l, end_time_ms=e))
+    clock = time.monotonic() if now is None else now
+    key = (symbol, int(limit), end_time_ms)
+    with _market_history_lock:
+        hit = _market_history_cache.get(key)
+        if hit and clock - hit[0] < MARKET_HISTORY_CACHE_SECONDS:
+            return hit[1]
+    klines = loader(symbol, limit, end_time_ms)
+    with _market_history_lock:
+        if len(_market_history_cache) >= MARKET_HISTORY_CACHE_MAX:
+            _market_history_cache.pop(min(_market_history_cache, key=lambda k: _market_history_cache[k][0]))
+        _market_history_cache[key] = (clock, klines)
+    return klines
+
+
 @app.get("/api/market-history")
 def market_history(
     symbol: str = "BTCUSDT",
@@ -1224,7 +1299,7 @@ def market_history(
     symbol = symbol.upper()
     limit = min(max(minutes, 10), 480)
     try:
-        klines = market_data.get_klines(symbol, "1m", limit, end_time_ms=end_time_ms)
+        klines = cached_market_history_klines(symbol, limit, end_time_ms)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"No se pudo cargar el historial de Binance: {exc}") from exc
     safe_sample_seconds = min(max(int(sample_seconds or 60), 60), 900)
@@ -1241,7 +1316,11 @@ def market_history(
 
 
 @app.get("/api/diagnostics/binance-futures")
-def binance_futures_diagnostics(symbol: str = "ETHUSDT") -> dict:
+def binance_futures_diagnostics(
+    symbol: str = "ETHUSDT",
+    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict:
+    current_user(session_token)  # each call probes several Binance hosts
     symbol = symbol.upper()
     return {
         "symbol": symbol,
@@ -5766,7 +5845,11 @@ def range_hits_both_exits(operation: dict, low: float, high: float) -> bool:
 
 
 @app.get("/api/assets/top")
-def top_assets(limit: int = 100) -> dict:
+def top_assets(
+    limit: int = 100,
+    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict:
+    current_user(session_token)  # external market call; not used before login
     capped_limit = min(max(limit, 10), 250)
     return {"assets": market_data.get_top_crypto_assets(capped_limit)}
 
@@ -6668,6 +6751,7 @@ def create_operation(payload: CreateOperationPayload, session_token: str | None 
         raise HTTPException(status_code=400, detail="Marco temporal no valido")
     validate_entry_order(entry_type, trigger_condition)
     validate_trade_plan(side, payload.entry, payload.stop_loss, payload.take_profit)
+    validate_stop_before_liquidation(payload.entry, payload.stop_loss, payload.leverage)
     if mode not in VALID_OPERATION_MODES:
         raise HTTPException(status_code=400, detail="Modo de operacion no valido")
     requested_entry = float(payload.entry)
@@ -7240,10 +7324,20 @@ def close_operation(
             (operation_id, user["id"]),
         ).fetchone()
         operation = row_to_dict(row)
-        if operation is None:
-            raise HTTPException(status_code=404, detail="Operacion no encontrada")
-        if operation["status"] != "OPEN":
-            raise HTTPException(status_code=409, detail="La operacion ya esta cerrada")
+    if operation is None:
+        raise HTTPException(status_code=404, detail="Operacion no encontrada")
+    if operation["status"] != "OPEN":
+        raise HTTPException(status_code=409, detail="La operacion ya esta cerrada")
+    # Never trust a client-supplied price: it would let a user set any PnL.
+    quote = require_fresh_worker_market_price(str(operation["symbol"]))
+    close_price = float(quote["price"])
+    exit_evidence = {
+        "source": "worker_market_price_manual_close",
+        "price": close_price,
+        "captured_at": quote.get("captured_at"),
+        "client_reported_price": payload.close_price,
+    }
+    with connect() as db:
         limit_context = load_limit_operation_context(db, operation)
         closed_at = datetime.now(timezone.utc).isoformat()
         observation_until = operation_evaluation_expires_at(
@@ -7251,25 +7345,26 @@ def close_operation(
             operation,
             limit_context,
         ).isoformat()
-        pnl = approximate_pnl(operation, payload.close_price)
+        pnl = approximate_pnl(operation, close_price)
         update_cursor = db.execute(
             """
             UPDATE operations
             SET status = 'CLOSED', closed_at = ?, close_price = ?, close_reason = ?,
                 final_pnl = ?, observation_until = ?, observation_status = 'OBSERVING',
                 post_emotion = ?, plan_followed = ?, closing_note = ?,
-                learning_outcome = NULL, learning_summary = NULL
+                learning_outcome = NULL, learning_summary = NULL, exit_evidence_json = ?
             WHERE id = ? AND user_id = ? AND status = 'OPEN'
             """,
             (
                 closed_at,
-                payload.close_price,
+                close_price,
                 payload.close_reason,
                 pnl,
                 observation_until,
                 payload.post_emotion,
                 payload.plan_followed,
                 payload.closing_note,
+                json.dumps(exit_evidence, ensure_ascii=True),
                 operation_id,
                 user["id"],
             ),
@@ -7283,7 +7378,7 @@ def close_operation(
             closed_at=closed_at,
             terminal_event=LifecycleEvent.MANUAL_CLOSE.value,
             evidence_source="user_manual_close",
-            close_price=payload.close_price,
+            close_price=close_price,
             pnl=pnl,
         )
         portfolio = sync_user_cash_balance(db, int(user["id"]))
@@ -7359,6 +7454,22 @@ def cancel_pending_operation(operation_id: int, session_token: str | None = Cook
             note="Margen liberado al cancelar orden pendiente.",
         )
     return {"id": operation_id, "status": terminal_status, "final_pnl": 0}
+
+
+LIQUIDATION_LOSS_FRACTION = 0.995  # approximate: a real exchange liquidates before 100 % of margin
+
+
+def validate_stop_before_liquidation(entry: float, stop_loss: float, leverage: float) -> None:
+    """Reject plans whose SL loss would exceed the posted margin (no liquidation is simulated)."""
+    loss_fraction_of_margin = abs(float(entry) - float(stop_loss)) / float(entry) * float(leverage)
+    if loss_fraction_of_margin >= LIQUIDATION_LOSS_FRACTION:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "El stop loss queda mas alla del precio de liquidacion aproximado para ese "
+                "apalancamiento. Acerca el SL o reduce el apalancamiento."
+            ),
+        )
 
 
 def approximate_pnl(operation: dict, close_price: float) -> float:

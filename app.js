@@ -1171,8 +1171,9 @@ async function authenticate(mode) {
     elements.authMessage.textContent = "El nombre debe tener al menos 2 caracteres.";
     return;
   }
-  if (password.length < 6) {
-    elements.authMessage.textContent = "La contrasena debe tener al menos 6 caracteres.";
+  const minimumPassword = mode === "register" ? 10 : 6;
+  if (password.length < minimumPassword) {
+    elements.authMessage.textContent = `La contrasena debe tener al menos ${minimumPassword} caracteres.`;
     return;
   }
 

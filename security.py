@@ -10,6 +10,21 @@ import time
 
 SECRET_KEY = os.environ.get("TRADING_TRAINER_SECRET", "dev-secret-change-before-production")
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7
+PUBLISHED_EXAMPLE_SECRETS = {"dev-secret-change-before-production", "change-me-before-production"}
+MIN_SECRET_LENGTH = 16  # blocks empty/trivial values without risking a deploy on a valid shorter secret
+
+
+def is_production() -> bool:
+    return (os.environ.get("RAILWAY_ENVIRONMENT_NAME") or os.environ.get("APP_ENV") or "").strip().lower() in {"production", "prod"}
+
+
+def require_safe_secret(secret: str | None = None, production: bool | None = None) -> None:
+    """Refuse to serve sessions in production with a missing, short or published secret."""
+    secret = SECRET_KEY if secret is None else secret
+    if not (is_production() if production is None else production):
+        return
+    if secret in PUBLISHED_EXAMPLE_SECRETS or len(secret) < MIN_SECRET_LENGTH:
+        raise RuntimeError("TRADING_TRAINER_SECRET missing, published or shorter than 16 characters in production")
 
 
 def hash_password(password: str) -> str:

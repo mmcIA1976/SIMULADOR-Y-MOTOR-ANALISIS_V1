@@ -39,17 +39,23 @@
 
 ## Requisitos previos
 
-1. **El secreto `TRADING_TRAINER_SECRET` de Railway debe tener al menos 16 caracteres** en web y worker. En la auditoría se comprobó que **no** es un valor por defecto, pero no su longitud, porque el conector solo muestra nombres de variables.
-   - Si es más corto, la web no arrancará.
-   - Hay que comprobarlo en Railway o cambiarlo antes de publicar. Cambiarlo cierra todas las sesiones abiertas.
+1. **El secreto `TRADING_TRAINER_SECRET` del servicio web** debe tener al menos 16 caracteres.
+   - **Confirmado por el usuario el 04/12/2026.**
+   - El worker no lo usa ni lo comprueba: la verificación solo se hace al arrancar la web.
 2. **La migración** `supabase/migrations/20261204090000_botlab.sql`. Solo crea tablas nuevas.
 
 ## Orden de publicación (cada paso con autorización expresa)
 
-1. Comprobar la longitud del secreto (requisito previo 1).
+Railway despliega **web y worker automáticamente** desde GitHub `mmcIA1976/SIMULADOR-Y-MOTOR-ANALISIS_V1`, rama `main`, que hoy está en 739556d. Publicar = subir esta rama a `main`. Es un avance limpio de 4 commits, sin reescribir historia.
+
+1. Longitud del secreto: confirmada.
 2. Aplicar la migración del laboratorio en Supabase.
-3. Desplegar **web y worker** desde `local/g-publicacion`. El worker no cambia de comportamiento, pero comparte código y dependencias.
-4. Crear la tarea programada del laboratorio en Railway: `python -m botlab.runner`, `7 */4 * * *`, misma variable de base de datos.
+3. Subir `local/g-publicacion` a `main` en GitHub. Railway despliega web y worker.
+4. Crear en Railway, en el proyecto `fabulous-education`, la tarea programada del laboratorio:
+   - mismo repositorio y rama `main`;
+   - comando `python -m botlab.runner`;
+   - programación `7 */4 * * *`;
+   - variable `SUPABASE_DATABASE_URL = ${{SIMULADOR-Y-MOTOR-ANALISIS_V1.SUPABASE_DATABASE_URL}}` (referencia de Railway: nadie copia el valor).
 5. Comprobar:
    - inicio de sesión;
    - cierre manual de una operación de prueba;

@@ -46,14 +46,21 @@ def lookback_days(bot):
     return max(days)
 
 
+def next_decision_ms(bot, from_ms):
+    """First decision instant (cadence grid, e.g. 00:00 UTC daily) at or after from_ms."""
+    cad = int(bot['strategy'].get('cadence_minutes', 60)) * 60_000
+    off = int(bot['strategy'].get('cadence_offset_minutes', 0)) * 60_000
+    return -(-(int(from_ms) - off) // cad) * cad + off
+
+
 def data_needs(bot, state, now_ms):
     """(fine_start, coarse_start): 5m candles are needed from fine_start (30 d sigma before pending decisions,
     exits since the oldest open entry); before that only the 00:00 closes, from coarse_start (trend lookbacks)."""
     sigma_days = bot['strategy'].get('sigma_days', 30)
     lb = lookback_days(bot)
     fine, coarse = [], []
-    first_pending = max(int(state['last_decision_ms']) + 1, int(state['start_ms']))
-    if first_pending <= now_ms:
+    first_pending = next_decision_ms(bot, max(int(state['last_decision_ms']) + 1, int(state['start_ms'])))
+    if first_pending <= now_ms:                      # a real decision instant has passed and is not processed
         fine.append(first_pending - (sigma_days + 1) * DAY_MS)
         coarse.append(first_pending - (lb + 2) * DAY_MS)
     for p in state['open']:

@@ -248,3 +248,20 @@ class PacingTests(unittest.TestCase):
         rows = [[t0 + k * binance.HOUR, 1, 2, 0.5, 10.0 + k, 0, t0 + (k + 1) * binance.HOUR - 1] for k in range(3)]
         got = binance.fetch_hourly_closes('BTCUSDT', t0, t0 + 3 * binance.HOUR, get_klines=lambda *a, **k: rows)
         self.assertEqual(got, {t0 + binance.HOUR - sim.STEP: 10.0, t0 + 2 * binance.HOUR - sim.STEP: 11.0, t0 + 3 * binance.HOUR - sim.STEP: 12.0})
+
+
+class DataNeedsTests(unittest.TestCase):
+    def test_no_5m_history_between_decisions(self):
+        bot = bots.BY_ID['c1e']
+        d0 = int(datetime(2026, 12, 3, tzinfo=timezone.utc).timestamp() * 1000)
+        state = dict(start_ms=d0, last_decision_ms=d0, closed_net=0.0, open=[dict(entry_ms=d0)])
+        fine, coarse = engine.data_needs(bot, state, d0 + 9 * 3_600_000)          # 09:00, next decision tomorrow
+        self.assertEqual(fine, d0)                                               # only since the open entry
+        fine2, _ = engine.data_needs(bot, state, d0 + 24 * 3_600_000 + 7 * 60_000)  # 00:07 next day: decision pending
+        self.assertEqual(fine2, d0 + engine.DAY_MS - 31 * engine.DAY_MS)
+
+    def test_next_decision_is_on_the_daily_grid(self):
+        bot = bots.BY_ID['c1']
+        d0 = int(datetime(2026, 12, 3, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(engine.next_decision_ms(bot, d0 + 1), d0 + engine.DAY_MS)
+        self.assertEqual(engine.next_decision_ms(bot, d0), d0)

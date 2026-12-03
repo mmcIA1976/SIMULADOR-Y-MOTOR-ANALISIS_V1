@@ -60,7 +60,9 @@ class Base:
         hold = self.g['max_hold_hours']
         policy = {k: self.params[k] for k in ('trail_sigma', 'breakeven_sigma', 'breakeven_buffer', 'flip_lookback_days')
                   if self.params.get(k) is not None}
-        return dict(symbol=s, side=side, tp=self.g['tp_sigma'] * sig, sl=self.g['sl_sigma'] * sig, score=score, sigma=float(sig),
+        sl = float(self.params['sl_fraction']) if self.params.get('sl_fraction') is not None else self.g['sl_sigma'] * sig
+        if self.params.get('sl_cap_fraction') is not None: sl = min(sl, float(self.params['sl_cap_fraction']))
+        return dict(symbol=s, side=side, tp=self.g['tp_sigma'] * sig, sl=sl, score=score, sigma=float(sig),
                     max_hold_minutes=None if hold is None else int(hold * 60), tag=tag, exit_policy=policy or None)
 
     def propose(self, m, i):
@@ -109,6 +111,13 @@ class Trend(Base):
     def side(self, m, s, i):
         if not self.on_calendar(m, s, i): return None, 0.0
         ref = 'BTCUSDT' if self.params.get('reference') == 'btc' else s
+        ens = self.params.get('ensemble_days')
+        if ens:                                                # consensus of several lookbacks, size by agreement
+            rets = [self.past_return(m, ref, i, int(d) * 288) for d in ens]
+            if any(x is None for x in rets): return None, 0.0
+            tot = sum(1 if x > 0 else -1 if x < 0 else 0 for x in rets)
+            if tot == 0: return None, 0.0
+            return ('long' if tot > 0 else 'short'), abs(tot) / len(ens)
         lb = int(self.params.get('lookback_hours', 24) * 12)
         r = self.past_return(m, ref, i, lb)
         if r is None: return None, 0.0
@@ -129,6 +138,16 @@ class Trend(Base):
             if tot == 0: return None, 0.0
             return ('long' if tot > 0 else 'short'), abs(r)
         return ('long' if r > 0 else 'short'), abs(r)
+
+
+def _ensemble_weight(strategy, proposals):
+    # consensus strategies size each position by the share of agreeing lookbacks (stored as score)
+    if strategy.params.get('ensemble_days'):
+        for p in proposals: p['weight'] = p['score']
+    return proposals
+
+
+Trend.propose = lambda self, m, i: _ensemble_weight(self, Base.propose(self, m, i))
 
 
 class CrossMomentum(Base):

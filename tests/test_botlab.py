@@ -42,13 +42,26 @@ def full_run(m, bot, start_ms, end_i):
     return sim.simulate(m, strat, cfg)['trades']
 
 
+def fetched_market(m, fine_ms, coarse_ms, now_i):
+    """What the runner builds: 5m candles from fine_ms, only hourly closes between coarse_ms and fine_ms."""
+    from botlab import binance
+    end_ms = m.time(now_i) + sim.STEP
+    a5, ac = max(0, m.index(fine_ms)), max(0, m.index(coarse_ms))
+    candles, hourly = {}, {}
+    for s in m.symbols:
+        candles[s] = {m.time(k): (m.o[s][k], m.h[s][k], m.l[s][k], m.c[s][k]) for k in range(a5, now_i + 1) if m.c[s][k] == m.c[s][k]}
+        hourly[s] = {m.time(k): float(m.c[s][k]) for k in range(ac, a5) if (m.time(k) + sim.STEP) % binance.HOUR == 0
+                     and m.c[s][k] == m.c[s][k] and m.time(k) + sim.STEP <= fine_ms}
+    return binance.build_market(candles, m.funding, m.time(ac), hourly)
+
+
 def incremental_run(m, bot, start_ms, end_i, every_candles):
     state = dict(start_ms=start_ms, last_decision_ms=start_ms - 1, closed_net=0.0, open=[])
     closed = []
     first_i = m.index(start_ms)
     for now_i in range(first_i, end_i + 1, every_candles):
-        a = max(0, m.index(engine.window_start_ms(state, m.time(now_i))))
-        out = engine.step(engine.window(m, a, now_i), bot, state)
+        fine, coarse = engine.data_needs(bot, state, m.time(now_i))
+        out = engine.step(fetched_market(m, fine, coarse, now_i), bot, state)
         closed += out['closed']
         keep = ('symbol', 'side', 'entry_ms', 'entry', 'tp_px', 'sl_px', 'notional', 'hold_i', 'policy', 'flip_days', 'risk', 'tag', 'sigma')
         state = dict(start_ms=start_ms, last_decision_ms=out['last_decision_ms'], closed_net=out['closed_net'],
@@ -210,3 +223,28 @@ class BandInterpolationTests(unittest.TestCase):
         self.assertAlmostEqual(b['max_drawdown_pct']['95'], 7.5)
         self.assertEqual(band_for_days(bands, 29), (None, 30))
         self.assertEqual(band_for_days(bands, 400)[1], 90)
+
+
+class PacingTests(unittest.TestCase):
+    def test_retries_while_budget_is_exhausted(self):
+        from botlab import binance
+        from binance_request_budget import BinanceDeferred
+        calls, sleeps = [], []
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3: raise BinanceDeferred('binance_shared_budget_exhausted')
+            return 'ok'
+        self.assertEqual(binance._call(flaky, sleep=sleeps.append), 'ok')
+        self.assertEqual(sleeps, [binance.RETRY_SECONDS, binance.RETRY_SECONDS, binance.PAUSE_SECONDS])
+
+    def test_other_errors_are_not_retried(self):
+        from botlab import binance
+        def broken(): raise ValueError('x')
+        with self.assertRaises(ValueError): binance._call(broken, sleep=lambda s: None)
+
+    def test_hourly_closes_land_on_the_last_5m_candle(self):
+        from botlab import binance
+        t0 = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        rows = [[t0 + k * binance.HOUR, 1, 2, 0.5, 10.0 + k, 0, t0 + (k + 1) * binance.HOUR - 1] for k in range(3)]
+        got = binance.fetch_hourly_closes('BTCUSDT', t0, t0 + 3 * binance.HOUR, get_klines=lambda *a, **k: rows)
+        self.assertEqual(got, {t0 + binance.HOUR - sim.STEP: 10.0, t0 + 2 * binance.HOUR - sim.STEP: 11.0, t0 + 3 * binance.HOUR - sim.STEP: 12.0})

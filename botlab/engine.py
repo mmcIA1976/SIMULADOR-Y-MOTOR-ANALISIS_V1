@@ -38,6 +38,32 @@ def window_start_ms(state, now_ms):
     return min(need) if need else now_ms - DAY_MS
 
 
+def lookback_days(bot):
+    """Longest close-to-close lookback the bot reads (trend, consensus/window rules, trend-flip exits)."""
+    s = bot['strategy']
+    days = [s.get('lookback_hours', 24) / 24.0, s.get('flip_lookback_days') or 0]
+    days += list(s.get('ensemble_days') or []) + list(s.get('windows_days') or [])
+    return max(days)
+
+
+def data_needs(bot, state, now_ms):
+    """(fine_start, coarse_start): 5m candles are needed from fine_start (30 d sigma before pending decisions,
+    exits since the oldest open entry); before that only the 00:00 closes, from coarse_start (trend lookbacks)."""
+    sigma_days = bot['strategy'].get('sigma_days', 30)
+    lb = lookback_days(bot)
+    fine, coarse = [], []
+    first_pending = max(int(state['last_decision_ms']) + 1, int(state['start_ms']))
+    if first_pending <= now_ms:
+        fine.append(first_pending - (sigma_days + 1) * DAY_MS)
+        coarse.append(first_pending - (lb + 2) * DAY_MS)
+    for p in state['open']:
+        fine.append(int(p['entry_ms']))
+        coarse.append(int(p['entry_ms']) - ((bot['strategy'].get('flip_lookback_days') or 0) + 2) * DAY_MS)
+    if not fine: return now_ms - DAY_MS, now_ms - DAY_MS
+    f = min(fine)
+    return f, min([f] + coarse)
+
+
 def window(m: sim.Market, a, b):
     """Sub-market with candles [a, b] (inclusive indices) of a larger one (tests and backfills)."""
     sl = slice(a, b + 1)

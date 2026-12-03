@@ -255,6 +255,8 @@ def open_position(m: Market, cfg: Config, fees, prop, i, realised, open_pos):
     used = math.fsum(p['notional'] / cfg.max_leverage for p in open_pos)
     notional, why = size(cfg, realised, realised - used, tp_d, sl_d, fees)
     if notional is None: return None, why
+    notional *= float(prop.get('weight', 1.0))              # consensus sizing (1.0 for every other strategy)
+    if notional <= 0: return None, 'zero_weight'
     long = prop['side'] == 'long'
     hold = prop.get('max_hold_minutes')
     hold_i = None if hold is None else max(1, int(hold) // 5 - 1)   # closes at entry + hold exactly

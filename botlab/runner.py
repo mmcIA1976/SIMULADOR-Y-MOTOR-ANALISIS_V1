@@ -49,7 +49,8 @@ def benchmark(db, m, now_i, start_ms):
     return eq
 
 
-def run(database_url, now_ms=None, fetch_candles=binance.fetch_closed_candles, fetch_funding=binance.fetch_funding):
+def run(database_url, now_ms=None, fetch_candles=binance.fetch_closed_candles, fetch_funding=binance.fetch_funding,
+        fetch_hourly=binance.fetch_hourly_closes):
     now_ms = now_ms or binance.now_ms()
     started = datetime.now(timezone.utc)
     with psycopg.connect(database_url, row_factory=dict_row) as db:
@@ -65,15 +66,18 @@ def run(database_url, now_ms=None, fetch_candles=binance.fetch_closed_candles, f
             store.record_run(db, started, 'idle', None, dict(conflicts=conflicts))
             db.commit()
             return dict(status='idle', conflicts=conflicts)
-        start = min(engine.window_start_ms(s, now_ms) for s in active.values())
+        needs = [engine.data_needs(BY_ID[k], s, now_ms) for k, s in active.items()]
+        fine, start = min(n[0] for n in needs), min(n[1] for n in needs)
         symbols = sorted({s for k in active for s in BY_ID[k]['symbols']} | {'BTCUSDT'}, key=SYMBOLS.index)
         from binance_request_budget import normal_market_requests
         with normal_market_requests():
-            candles = {s: fetch_candles(s, start, now_ms) for s in symbols}
+            candles = {s: fetch_candles(s, fine, now_ms) for s in symbols}
+            hourly = {s: fetch_hourly(s, start, fine) for s in symbols} if start < fine else {}
             funding = {s: fetch_funding(s, start, now_ms) for s in symbols}
-        m = binance.build_market(candles, funding, start)
+        m = binance.build_market(candles, funding, start, hourly)
         now_i = len(m.times) - 1
-        details = dict(conflicts=conflicts, window_start=store.ts(start), last_candle=store.ts(m.time(now_i)), bots={})
+        details = dict(conflicts=conflicts, window_start=store.ts(start), fine_start=store.ts(fine),
+                       last_candle=store.ts(m.time(now_i)), bots={})
         for bot_id, state in active.items():
             bot = BY_ID[bot_id]
             out = engine.step(m, bot, state, now_i)

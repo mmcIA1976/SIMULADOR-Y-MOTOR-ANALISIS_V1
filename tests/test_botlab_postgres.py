@@ -38,6 +38,14 @@ class PostgresRunnerTests(unittest.TestCase):
                 if m.c[symbol][k] == m.c[symbol][k]: out[m.time(k)] = (m.o[symbol][k], m.h[symbol][k], m.l[symbol][k], m.c[symbol][k])
             return out
 
+        def hourly(symbol, start, end):
+            from botlab import binance
+            out = {}
+            for k in range(max(0, m.index(start)), min(len(m.times), m.index(end))):
+                if (m.time(k) + sim.STEP) % binance.HOUR == 0 and m.c[symbol][k] == m.c[symbol][k] and m.time(k) + sim.STEP <= end:
+                    out[m.time(k)] = float(m.c[symbol][k])
+            return out
+
         def funding(symbol, start, now):
             t, r = m.funding[symbol]
             sel = (t >= start) & (t <= now)
@@ -48,7 +56,7 @@ class PostgresRunnerTests(unittest.TestCase):
         now = cls.first_now
         cls.last_now = m.time(DAY * 160)
         while now <= cls.last_now:
-            cls.results.append(runner.run(URL, now_ms=now, fetch_candles=candles, fetch_funding=funding))
+            cls.results.append(runner.run(URL, now_ms=now, fetch_candles=candles, fetch_funding=funding, fetch_hourly=hourly))
             now += 8 * 3_600_000
         cls.lab_start = runner.next_midnight_ms(cls.first_now)
 
@@ -88,9 +96,16 @@ class PostgresRunnerTests(unittest.TestCase):
         r = runner.run(URL, now_ms=self.last_now, fetch_candles=lambda s, a, b: {m.time(k): (m.o[s][k], m.h[s][k], m.l[s][k], m.c[s][k])
                        for k in range(max(0, m.index(a)), min(len(m.times) - 1, m.index(b // sim.STEP * sim.STEP - sim.STEP)) + 1) if m.c[s][k] == m.c[s][k]},
                        fetch_funding=lambda s, a, b: (m.funding[s][0][(m.funding[s][0] >= a) & (m.funding[s][0] <= b)],
-                                                      m.funding[s][1][(m.funding[s][0] >= a) & (m.funding[s][0] <= b)]))
+                                                      m.funding[s][1][(m.funding[s][0] >= a) & (m.funding[s][0] <= b)]),
+                       fetch_hourly=self._hourly)
         self.assertEqual(r['status'], 'ok')
         self.assertEqual(self._snapshot(), before)
+
+    def _hourly(self, symbol, start, end):
+        from botlab import binance
+        m = self.m
+        return {m.time(k): float(m.c[symbol][k]) for k in range(max(0, m.index(start)), min(len(m.times), m.index(end)))
+                if (m.time(k) + sim.STEP) % binance.HOUR == 0 and m.c[symbol][k] == m.c[symbol][k] and m.time(k) + sim.STEP <= end}
 
     def _snapshot(self):
         with psycopg.connect(URL, row_factory=dict_row) as db:

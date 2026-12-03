@@ -120,6 +120,7 @@ const elements = {
   analysisSummary: document.querySelector("#analysisSummary"),
   analysisHighlights: document.querySelector("#analysisHighlights"),
   analysisKeypoints: document.querySelector("#analysisKeypoints"),
+  decisionSheet: document.querySelector("#decisionSheet"),
   analysisToggle: document.querySelector("#analysisToggle"),
   analysisFull: document.querySelector("#analysisFull"),
   parameterAdvice: document.querySelector("#parameterAdvice"),
@@ -2533,6 +2534,42 @@ function biasLabel(bias) {
   }[bias] || "Neutro";
 }
 
+function usdt(value) {
+  return Number.isFinite(value) ? `${value.toFixed(2)} USDT` : "--";
+}
+
+// Motor v2 beta: exact sizing and costs for the plan (no market prediction).
+function renderDecisionSheet(sheet) {
+  const box = elements.decisionSheet;
+  if (!box) return;
+  if (!sheet || !sheet.available) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const chosen = sheet.chosen || {};
+  const suggested = sheet.suggested || {};
+  const breakeven = sheet.breakeven_win_rate;
+  const funding = sheet.funding_source === "analysis_latest_rate"
+    ? `funding estimado ${usdt(chosen.funding_usdt)}`
+    : "funding no disponible (se asume 0)";
+  const rows = [
+    ["Si llega al TP", `${usdt(chosen.win_usdt)} netos`],
+    ["Si salta el SL", `-${usdt(chosen.loss_usdt)} (${percent(chosen.risk_fraction)} de tu capital)`],
+    ["Comisiones", `${usdt(chosen.fees_if_tp)} si TP · ${usdt(chosen.fees_if_sl)} si SL · ${funding}`],
+    ["Para no perder necesitas acertar", breakeven == null ? "imposible: el TP no cubre los costes" : `al menos ${percent(breakeven)} de las veces`],
+    ["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? sheet.rr_net.toFixed(2) : "--"],
+    ["Tamaño para arriesgar 1 %", `${usdt(suggested.notional)} de posición (×${Number(suggested.leverage).toFixed(2)})${suggested.capped_by_leverage ? " · recortado por el límite ×2" : ""}`],
+  ];
+  const warnings = (sheet.warnings || []).map((w) => `<li>${escapeHtml(w.text)}</li>`).join("");
+  box.innerHTML = `
+    <span class="label">Ficha del plan · beta</span>
+    <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+    ${warnings ? `<ul class="decision-sheet-warnings">${warnings}</ul>` : ""}
+    <small>Cálculo exacto con comisiones de Kraken (0,05 % a mercado, 0,02 % el TP). No predice el mercado. Los umbrales de aviso son criterios de prudencia.</small>`;
+  box.classList.remove("hidden");
+}
+
 function renderAnalysisPayload(analysis, fallbackSummary = "") {
   const setProbabilityCardLabels = (tp, sl, range) => {
     if (elements.tpProbabilityLabel) elements.tpProbabilityLabel.textContent = tp;
@@ -2552,6 +2589,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
     elements.analysisSummary.textContent = "";
     elements.analysisHighlights.innerHTML = "";
     elements.analysisKeypoints.innerHTML = "";
+    renderDecisionSheet(null);
   elements.parameterAdvice.innerHTML = "";
   elements.analysisInterpretation.innerHTML = "";
   elements.explainedMetrics.innerHTML = "";
@@ -2595,6 +2633,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
   );
   renderAnalysisHighlights(analysis);
   renderAnalysisKeypoints(analysis);
+  renderDecisionSheet(analysis.ficha_beta);
   renderParameterAdvice(analysis.parameter_advice || {});
   renderAnalysisInterpretation(analysis, analysis.explained_metrics || []);
   renderExplainedMetrics(analysis.explained_metrics || [], analysis);

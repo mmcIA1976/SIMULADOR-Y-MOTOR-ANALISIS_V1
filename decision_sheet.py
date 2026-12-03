@@ -1,0 +1,58 @@
+"""Beta decision sheet (motor v2 phase 1) attached to every analysis: sizing, costs, breakeven, warnings.
+
+Pure calculation from `decision_kit.py` (byte-identical copy of the lab's `lab/decision_kit.py`).
+It never calls Binance: funding uses the rate the analysis already carries, if any. A failure here
+never blocks an analysis; it returns {"available": False, "error": ...} instead.
+"""
+from __future__ import annotations
+
+import decision_kit as dk
+
+HORIZON_HOURS = {"intraday_short": 4.0, "intraday_wide": 24.0, "short_swing": 168.0}
+SHEET_VERSION = "ficha-beta-v1"
+
+
+def funding_rate_from(result, depth=0):
+    """Latest funding rate (fraction per 8 h) found in the analysis payload, or None."""
+    if depth > 6:
+        return None
+    if isinstance(result, dict):
+        number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        if number(result.get("last_settled_funding_rate")):      # fraction per 8 h (engine market context)
+            return float(result["last_settled_funding_rate"])
+        if number(result.get("funding_rate_pct")):               # percent per 8 h (legacy engine)
+            return float(result["funding_rate_pct"]) / 100.0
+        for v in result.values():
+            found = funding_rate_from(v, depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(result, list):
+        for v in result[:20]:
+            found = funding_rate_from(v, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _rounded(x):
+    if isinstance(x, float):
+        return float(f"{x:.6g}")
+    if isinstance(x, dict):
+        return {k: _rounded(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_rounded(v) for v in x]
+    return x
+
+
+def build(*, side, entry, stop, take, time_horizon, capital, margin, leverage, entry_type, analysis=None):
+    try:
+        rate = funding_rate_from(analysis or {})
+        s = dk.sheet(side, float(entry), float(stop), float(take), HORIZON_HOURS.get(time_horizon, 24.0), float(capital),
+                     margin=float(margin), leverage=float(leverage), risk_fraction=0.01,
+                     entry_type="pending" if entry_type == "pending" else "market", funding_rate_8h=rate or 0.0)
+        s["funding_source"] = "analysis_latest_rate" if rate is not None else "unavailable_assumed_zero"
+        s["sheet_version"] = SHEET_VERSION
+        s["available"] = True
+        return _rounded(s)
+    except Exception as exc:          # the sheet is informative: never break the analysis
+        return {"available": False, "sheet_version": SHEET_VERSION, "error": type(exc).__name__}

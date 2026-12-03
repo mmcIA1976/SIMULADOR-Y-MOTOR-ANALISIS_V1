@@ -397,7 +397,8 @@ class OperationWorkerTests(unittest.TestCase):
                 learning_outcome TEXT,
                 learning_summary TEXT,
                 exit_evidence_json TEXT,
-                contest_season_id INTEGER
+                contest_season_id INTEGER,
+                gross_pnl REAL, fee_pnl REAL, funding_pnl REAL, cost_model_version TEXT, cost_details_json TEXT
             );
             INSERT INTO operations (
                 id, user_id, symbol, side, status, mode, entry, stop_loss, take_profit
@@ -418,7 +419,7 @@ class OperationWorkerTests(unittest.TestCase):
                     {"source": "test_market_path"},
                 ),
             ),
-            patch.object(app, "approximate_pnl", return_value=10.0),
+            patch.object(app, "realized_close", return_value=(10.0, {"gross_pnl": 10.0, "fee_entry": 0.0, "fee_exit": 0.0, "funding_pnl": 0.0, "cost_model_version": "test"})),
             patch.object(app, "record_compact_exit_tick", compact_tick),
             patch.object(app, "record_exit_window_ticks", dense_window),
             patch.object(
@@ -472,7 +473,7 @@ class OperationWorkerTests(unittest.TestCase):
                     {"source": "test_market_path"},
                 ),
             ),
-            patch.object(app, "approximate_pnl", return_value=10.0),
+            patch.object(app, "realized_close", return_value=(10.0, {"gross_pnl": 10.0, "fee_entry": 0.0, "fee_exit": 0.0, "funding_pnl": 0.0, "cost_model_version": "test"})),
             patch.object(app, "record_compact_exit_tick") as compact_tick,
             patch.object(app, "record_exit_window_ticks") as dense_window,
             patch.object(app, "sync_user_cash_balance") as sync_balance,
@@ -506,7 +507,8 @@ class OperationWorkerTests(unittest.TestCase):
                 close_price REAL,
                 closed_at TEXT,
                 closing_note TEXT,
-                exit_evidence_json TEXT
+                exit_evidence_json TEXT,
+                gross_pnl REAL, fee_pnl REAL, funding_pnl REAL, cost_model_version TEXT, cost_details_json TEXT
             );
             CREATE TABLE price_ticks (
                 id INTEGER PRIMARY KEY,

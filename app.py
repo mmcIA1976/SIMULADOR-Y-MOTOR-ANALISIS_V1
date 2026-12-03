@@ -112,6 +112,8 @@ from operation_observation_learning import (
 )
 from predictive_rule_library import rule_metadata
 from security import create_token, hash_password, is_production, read_token, require_safe_secret, verify_password
+from cost_model import realized_costs, stop_fill_price
+from decision_sheet import build as build_decision_sheet
 from versioning import (
     APP_SEMVER,
     APP_VERSION,
@@ -1806,15 +1808,20 @@ def close_triggered_open_operations(
             }
         else:
             continue
-        pnl = approximate_pnl(operation, close_price)
+        if reason == "stop_loss" and trigger_time == "precio_actual":
+            # A stop executes at market: a quote already beyond the level fills there.
+            close_price = stop_fill_price(operation, current_price)
+            exit_evidence = {**exit_evidence, "level": close_price, "stop_fill_model": "worse_of_level_and_observed_price"}
         closed_at = trigger_time if trigger_time != "precio_actual" else datetime.now(timezone.utc).isoformat()
+        pnl, costs = realized_close(operation, close_price, reason, closed_at)
         update_cursor = db.execute(
             """
             UPDATE operations
             SET status = 'CLOSED', closed_at = ?, close_price = ?,
                 close_reason = ?, final_pnl = ?, observation_status = 'PLAN_EXECUTED',
                 observation_until = NULL, closing_note = ?, learning_outcome = NULL,
-                learning_summary = NULL, exit_evidence_json = ?
+                learning_summary = NULL, exit_evidence_json = ?,
+                gross_pnl = ?, fee_pnl = ?, funding_pnl = ?, cost_model_version = ?, cost_details_json = ?
             WHERE id = ? AND status = 'OPEN'
             """,
             (
@@ -1824,6 +1831,7 @@ def close_triggered_open_operations(
                 pnl,
                 f"Cierre automatico por cruce detectado en vela {trigger_time}.",
                 json.dumps(exit_evidence, ensure_ascii=True),
+                *cost_columns(costs),
                 operation["id"],
             ),
         )
@@ -5995,6 +6003,11 @@ def analyze(payload: TradePayload, session_token: str | None = Cookie(default=No
     result["snapshot"]["version_contract"] = version_contract
     result["data_contract"] = build_data_contract(pre_trade_features=result["snapshot"])
     with connect() as db:
+        result["ficha_beta"] = build_decision_sheet(
+            side=proposal.side, entry=proposal.entry, stop=proposal.stop_loss, take=proposal.take_profit,
+            time_horizon=proposal.time_horizon, capital=training_capital(db, int(user["id"])),
+            margin=proposal.margin, leverage=proposal.leverage, entry_type=entry_type, analysis=result,
+        )
         compact_expired_unselected_analyses(db)
         cursor = db.execute(
             """
@@ -7345,14 +7358,15 @@ def close_operation(
             operation,
             limit_context,
         ).isoformat()
-        pnl = approximate_pnl(operation, close_price)
+        pnl, costs = realized_close(operation, close_price, "manual", closed_at)
         update_cursor = db.execute(
             """
             UPDATE operations
             SET status = 'CLOSED', closed_at = ?, close_price = ?, close_reason = ?,
                 final_pnl = ?, observation_until = ?, observation_status = 'OBSERVING',
                 post_emotion = ?, plan_followed = ?, closing_note = ?,
-                learning_outcome = NULL, learning_summary = NULL, exit_evidence_json = ?
+                learning_outcome = NULL, learning_summary = NULL, exit_evidence_json = ?,
+                gross_pnl = ?, fee_pnl = ?, funding_pnl = ?, cost_model_version = ?, cost_details_json = ?
             WHERE id = ? AND user_id = ? AND status = 'OPEN'
             """,
             (
@@ -7365,6 +7379,7 @@ def close_operation(
                 payload.plan_followed,
                 payload.closing_note,
                 json.dumps(exit_evidence, ensure_ascii=True),
+                *cost_columns(costs),
                 operation_id,
                 user["id"],
             ),
@@ -7454,6 +7469,47 @@ def cancel_pending_operation(operation_id: int, session_token: str | None = Cook
             note="Margen liberado al cancelar orden pendiente.",
         )
     return {"id": operation_id, "status": terminal_status, "final_pnl": 0}
+
+
+def _funding_history_loader(symbol: str, start_ms: int, end_ms: int) -> list:
+    return market_data.get_funding_history(symbol, limit=1000, start_time_ms=start_ms, end_time_ms=end_ms)
+
+
+def _iso_to_ms(value) -> int | None:
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1000)
+
+
+def realized_close(operation: dict, close_price: float, close_reason: str | None, closed_at, *, funding_loader=None) -> tuple[float, dict]:
+    """Net realized PnL (fees + funding) for every real close; gross kept in the cost record."""
+    try:
+        start_ms = operation_start_time_ms(operation)
+    except (KeyError, TypeError, ValueError):
+        start_ms = None  # no reliable start: fees still apply, funding recorded as 'no_window'
+    costs = realized_costs(
+        operation,
+        close_price,
+        close_reason,
+        start_ms=start_ms,
+        end_ms=_iso_to_ms(closed_at),
+        funding_loader=_funding_history_loader if funding_loader is None else funding_loader,
+    )
+    return float(costs["net_pnl"]), costs
+
+
+def cost_columns(costs: dict) -> tuple:
+    return (
+        costs["gross_pnl"],
+        round(-(costs["fee_entry"] + costs["fee_exit"]), 4),
+        costs["funding_pnl"],
+        costs["cost_model_version"],
+        json.dumps(costs, ensure_ascii=True, sort_keys=True),
+    )
 
 
 LIQUIDATION_LOSS_FRACTION = 0.995  # approximate: a real exchange liquidates before 100 % of margin
@@ -7592,6 +7648,19 @@ def refresh_closed_contest_results(db) -> None:
         )
 
 
+def training_capital(db, user_id: int) -> float:
+    """Read-only training equity (without unrealized PnL) for the decision sheet; 1,000 if unknown."""
+    try:
+        user = db.execute("SELECT starting_balance FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None:
+            return 1000.0
+        mode = calculate_mode_portfolio(db, user_id, "training", float(user["starting_balance"]), None)
+        value = float(mode.get("total_equity_without_unrealized") or 0)
+        return value if value > 0 else 1000.0
+    except Exception:
+        return 1000.0
+
+
 def calculate_portfolio_from_db(db, user_id: int) -> dict:
     user = db.execute("SELECT starting_balance FROM users WHERE id = ?", (user_id,)).fetchone()
     if user is None:
@@ -7725,7 +7794,7 @@ def finalize_contest_season(db, season: dict, ends_at: datetime) -> dict:
     operations = [row_to_dict(row) for row in open_rows]
     for operation in operations:
         close_price, close_source = contest_expiry_price(db, operation, ends_at)
-        pnl = approximate_pnl(operation, close_price)
+        pnl, costs = realized_close(operation, close_price, "contest_expired", ends_at.isoformat())
         db.execute(
             """
             UPDATE operations
@@ -7738,7 +7807,8 @@ def finalize_contest_season(db, season: dict, ends_at: datetime) -> dict:
                 observation_status = 'CONTEST_FINALIZED',
                 closing_note = ?,
                 learning_outcome = NULL,
-                learning_summary = NULL
+                learning_summary = NULL,
+                gross_pnl = ?, fee_pnl = ?, funding_pnl = ?, cost_model_version = ?, cost_details_json = ?
             WHERE id = ?
             """,
             (
@@ -7746,6 +7816,7 @@ def finalize_contest_season(db, season: dict, ends_at: datetime) -> dict:
                 close_price,
                 pnl,
                 "Cierre automatico por finalizacion del concurso mensual.",
+                *cost_columns(costs),
                 operation["id"],
             ),
         )

@@ -25,6 +25,9 @@ from versioning import APP_VERSION
 
 _PG_POOL: ConnectionPool | None = None
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+RUNTIME_REQUIRED_OPERATION_COLUMNS = (
+    "gross_pnl", "fee_pnl", "funding_pnl", "cost_model_version", "cost_details_json",
+)
 RUNTIME_SCHEMA_TABLES = (
     "users",
     "operations",
@@ -114,6 +117,21 @@ def verify_runtime_schema(db, required_tables=RUNTIME_SCHEMA_TABLES) -> None:
     if missing:
         raise RuntimeError(
             "database_schema_migration_required:" + ",".join(missing)
+        )
+    # Columns written on every close: fail at boot, not on the first TP/SL.
+    columns = db.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'operations'
+          AND column_name = ANY(?)
+        """,
+        (list(RUNTIME_REQUIRED_OPERATION_COLUMNS),),
+    ).fetchall()
+    missing_columns = sorted(set(RUNTIME_REQUIRED_OPERATION_COLUMNS) - {str(row["column_name"]) for row in columns})
+    if missing_columns:
+        raise RuntimeError(
+            "database_schema_migration_required:operations." + ",operations.".join(missing_columns)
         )
 
 
@@ -941,6 +959,13 @@ def init_db() -> None:
         ensure_column(db, "operations", "learning_outcome", "TEXT")
         ensure_column(db, "operations", "learning_summary", "TEXT")
         ensure_column(db, "operations", "exit_evidence_json", "TEXT")
+        # Realized cost breakdown (cost_model.py). final_pnl is net when cost_model_version is set;
+        # older rows keep their original gross final_pnl and NULL here.
+        ensure_column(db, "operations", "gross_pnl", "DOUBLE PRECISION")
+        ensure_column(db, "operations", "fee_pnl", "DOUBLE PRECISION")
+        ensure_column(db, "operations", "funding_pnl", "DOUBLE PRECISION")
+        ensure_column(db, "operations", "cost_model_version", "TEXT")
+        ensure_column(db, "operations", "cost_details_json", "TEXT")
         ensure_column(db, "operations", "time_horizon", "TEXT NOT NULL DEFAULT 'intraday_short'")
         ensure_column(db, "operations", "mode", "TEXT NOT NULL DEFAULT 'training'")
         ensure_column(db, "operations", "contest_season_id", "BIGINT")

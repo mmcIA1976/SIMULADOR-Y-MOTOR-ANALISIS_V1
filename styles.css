@@ -4212,3 +4212,12 @@ select.field-error {
 .decision-sheet small {
   color: var(--muted, #667);
 }
+
+.decision-sheet-block {
+  margin: 0.4rem 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: 8px;
+  background: #fdecea;
+  color: #8a1c1c;
+  font-weight: 600;
+}

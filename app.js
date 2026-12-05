@@ -2539,6 +2539,92 @@ function usdt(value) {
 }
 
 // Motor v2 beta: exact sizing and costs for the plan (no market prediction).
+// Motor v2 (lab): only exact calculations and validated measures; no direction, no market prediction.
+const CLEAN_ANALYSIS_VIEW = true;
+
+function esNumber(value, digits = 2) {
+  return Number.isFinite(value)
+    ? value.toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    : "--";
+}
+
+function esUsdt(value) {
+  return Number.isFinite(value) ? `${esNumber(value, 2)} USDT` : "--";
+}
+
+function esPercent(value, digits = 1) {
+  return Number.isFinite(value) ? `${esNumber(value * 100, digits)} %` : "--";
+}
+
+function touchText(touch) {
+  if (!touch || !Number.isFinite(touch.probability)) return "--";
+  if (touch.bound === "above") return `más del ${esPercent(touch.probability, 0)}`;
+  if (touch.bound === "below") return `menos del ${esPercent(touch.probability, 0)}`;
+  return `${esPercent(touch.probability, 0)}`;
+}
+
+function sideName(side) {
+  return side === "short" ? "SHORT" : "LONG";
+}
+
+function symbolName(symbol) {
+  return String(symbol || "").toUpperCase().replace(/USDT$/, "");
+}
+
+function madridTime(ms) {
+  return new Date(ms).toLocaleString("es-ES", { timeZone: "Europe/Madrid", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function portfolioRows(p) {
+  if (!p || !p.available || !p.open_positions) return null;
+  const rows = [["Si saltan todos tus SL", `-${esUsdt(p.total_loss)} (${esPercent(p.total_share)} de tu capital) · ${p.open_positions} abiertas + este plan`]];
+  const side = sideName(p.side);
+  for (const c of p.co_sl || []) {
+    rows.push([`BTC y ${symbolName(c.alt)}`, `cuando salta un SL de BTC en ${side}, el de ${symbolName(c.alt)} en ${side} salta también el ${esPercent(c.conditional, 0)} de las veces (lo normal es el ${esPercent(c.normal, 0)})`]);
+  }
+  const note = p.n_eff
+    ? `<small>Tus ${p.same_side} posiciones ${side} se comportan como ~${esNumber(p.n_eff, 1)} apuestas independientes: no diversifican. Cuenta la pérdida total como una sola.</small>`
+    : "";
+  return { rows, note };
+}
+
+function eventRows(ev, hours) {
+  if (!ev || !ev.available) return null;
+  const rows = (ev.items || []).map((e) => [
+    `${e.name}`,
+    `${madridTime(e.utc_ms)} (hora de Madrid): en ventanas de ${hours === 4 ? "4 h" : "24 h"} con este anuncio el movimiento ha sido ~${esNumber(e.move_ratio, 1)}× el normal`,
+  ]);
+  const stale = ev.reason !== "no_effect_at_horizon" && !ev.calendar_until_ms;
+  if (!rows.length && !stale) return null;
+  const note = rows.length
+    ? "<small>Medido en el laboratorio (2020–2026). La σ y la probabilidad de toque de arriba no incluyen este efecto.</small>"
+    : "<small>El calendario de anuncios de la Fed y del IPC no tiene fechas futuras: hay que actualizarlo.</small>";
+  return { rows, note };
+}
+
+function historyRows(h) {
+  if (!h || !h.available) return null;
+  const rows = [];
+  const e = h.edge || {};
+  if (e.reading === "not_enough" || !e.n_resolved) {
+    rows.push(["Acierto frente al azar", `aún no hay suficientes operaciones cerradas en TP o SL (${e.n_resolved || 0} de ${e.min_resolved || 50})`]);
+  } else {
+    const reading = e.reading === "above_chance" ? "por encima del azar" : e.reading === "below_chance" ? "por debajo del azar" : "sin ventaja demostrada";
+    rows.push(["Acierto frente al azar", `en tus ${e.n_resolved} operaciones resueltas acertaste el TP el ${esPercent(e.tp_share)}; con tus TP y SL, el azar daría ${esPercent(e.mean_p_geo)} → ${reading}`]);
+  }
+  const s = h.sl_sigma || {};
+  if (s.n) {
+    rows.push(["Dónde pones el SL", `sueles ponerlo a ${esNumber(s.median, 2)} σ (mediana de ${s.n} operaciones)${Number.isFinite(s.this_plan) ? `; este plan, medido igual, a ${esNumber(s.this_plan, 2)} σ` : ""}`]);
+    for (const b of s.bins || []) rows.push([`SL a ${b.label}`, `acabaron en SL el ${esPercent(b.sl_share, 0)} (${b.n} operaciones)`]);
+  }
+  const m = h.margin_loss || {};
+  if (m.n) {
+    rows.push(["Margen que pierdes en el SL", `con ×${esNumber(m.leverage, 0)}, tu apalancamiento habitual, pierdes de mediana el ${esPercent(m.median, 0)} del margen (1 de cada 10 veces, más del ${esPercent(m.p90, 0)})`]);
+  }
+  const note = `<small>Calculado con tus operaciones cerradas: es tu espejo, no un pronóstico.${s.n ? " La σ de cada operación pasada se aproxima con velas de 1 h de los 30 días previos." : ""}</small>`;
+  return { rows, note };
+}
+
 function renderDecisionSheet(sheet) {
   const box = elements.decisionSheet;
   if (!box) return;
@@ -2550,24 +2636,86 @@ function renderDecisionSheet(sheet) {
   const chosen = sheet.chosen || {};
   const suggested = sheet.suggested || {};
   const breakeven = sheet.breakeven_win_rate;
+  const liq = sheet.liquidation || {};
+  const sig = sheet.sigma || {};
   const funding = sheet.funding_source === "analysis_latest_rate"
-    ? `funding estimado ${usdt(chosen.funding_usdt)}`
+    ? `funding estimado ${esUsdt(chosen.funding_usdt)}`
     : "funding no disponible (se asume 0)";
-  const rows = [
-    ["Si llega al TP", `${usdt(chosen.win_usdt)} netos`],
-    ["Si salta el SL", `-${usdt(chosen.loss_usdt)} (${percent(chosen.risk_fraction)} de tu capital)`],
-    ["Comisiones", `${usdt(chosen.fees_if_tp)} si TP · ${usdt(chosen.fees_if_sl)} si SL · ${funding}`],
-    ["Para no perder necesitas acertar", breakeven == null ? "imposible: el TP no cubre los costes" : `al menos ${percent(breakeven)} de las veces`],
-    ["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? sheet.rr_net.toFixed(2) : "--"],
-    ["Tamaño para arriesgar 1 %", `${usdt(suggested.notional)} de posición (×${Number(suggested.leverage).toFixed(2)})${suggested.capped_by_leverage ? " · recortado por el límite ×2" : ""}`],
-  ];
-  const warnings = (sheet.warnings || []).map((w) => `<li>${escapeHtml(w.text)}</li>`).join("");
+  const rows = [];
+  if (liq.stop_beyond) {
+    rows.push(["Liquidación", `te liquidan a ~${esNumber(liq.price, 2)}, antes de tu SL: pierdes el margen entero (${esUsdt(liq.margin_lost)})`]);
+  } else {
+    rows.push(["Si llega al TP", `${esUsdt(chosen.win_usdt)} netos`]);
+    rows.push(["Si salta el SL", `-${esUsdt(chosen.loss_usdt)} (${esPercent(chosen.risk_fraction)} de tu capital)`]);
+    rows.push(["Liquidación aproximada", `${esNumber(liq.price, 2)} (más allá de tu SL)`]);
+  }
+  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL · ${funding}`]);
+  rows.push(["Para no perder necesitas acertar", breakeven == null ? "imposible: el TP no cubre los costes" : `al menos ${esPercent(breakeven)} de las veces`]);
+  rows.push(["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? esNumber(sheet.rr_net, 2) : "--"]);
+  rows.push(["Tamaño para arriesgar 1 %", `${esUsdt(suggested.notional)} de posición (×${esNumber(Number(suggested.leverage), 2)})${suggested.capped_by_leverage ? " · recortado por el límite ×2" : ""}`]);
+  const sigmaRows = [];
+  if (sig.available) {
+    const hz = sig.horizon_hours === 4 ? "4 h" : sig.horizon_hours === 24 ? "24 h" : "7 días";
+    sigmaRows.push([`Movimiento típico en ${hz} (σ)`, `${esPercent(sig.sigma_h)} del precio`]);
+    sigmaRows.push(["Distancia del SL", `${esNumber(sig.sl_sigma, 2)} σ`]);
+    sigmaRows.push(["Distancia del TP", `${esNumber(sig.tp_sigma, 2)} σ`]);
+    if (sig.touch_24h) {
+      sigmaRows.push(["El precio toca tu SL en 24 h", touchText(sig.touch_24h.sl)]);
+      sigmaRows.push(["El precio toca tu TP en 24 h", touchText(sig.touch_24h.tp)]);
+    }
+  }
+  const sigmaNote = !sig.available
+    ? "<small>No se pudo calcular la σ (faltan velas de 5 m de los últimos 30 días).</small>"
+    : sig.touch_24h
+    ? "<small>Probabilidad de que el precio llegue a cada nivel en 24 h (por separado, no cuál llega antes), según la tabla validada en el laboratorio. Tras periodos muy agitados el precio suele tocar menos de lo que indica.</small>"
+    : "<small>A este plazo el laboratorio no ha validado ninguna probabilidad de toque: solo se da la distancia. Como referencia, 1 σ es el movimiento típico del precio en el plazo.</small>";
+  const warnings = (sheet.warnings || [])
+    .filter((w) => !(liq.stop_beyond && w.code === "stop_beyond_liquidation"))
+    .map((w) => `<li>${escapeHtml(String(w.text).replace(/(\d)\.(\d)/g, "$1,$2"))}</li>`).join("");
+  const blocking = liq.stop_beyond
+    ? `<p class="decision-sheet-block">Este plan no se puede abrir en el simulador: acerca el SL o baja el apalancamiento.</p>`
+    : "";
+  const list = (items) => `<dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+  const section = (title, block) => (block ? `<span class="label">${escapeHtml(title)}</span>${block.rows.length ? list(block.rows) : ""}${block.note}` : "");
   box.innerHTML = `
     <span class="label">Ficha del plan · beta</span>
-    <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+    ${blocking}
+    ${list(rows)}
     ${warnings ? `<ul class="decision-sheet-warnings">${warnings}</ul>` : ""}
-    <small>Cálculo exacto con comisiones de Kraken (0,05 % a mercado, 0,02 % el TP). No predice el mercado. Los umbrales de aviso son criterios de prudencia.</small>`;
+    <span class="label">Volatilidad</span>
+    ${sigmaRows.length ? list(sigmaRows) : ""}
+    ${sigmaNote}
+    ${section("Eventos en tu plazo", eventRows(sheet.events, sig.horizon_hours))}
+    ${section("Tu cartera", portfolioRows(sheet.portfolio))}
+    ${section("Tu historial", historyRows(sheet.history))}
+    <small>En un exchange real, deja el SL puesto como orden en el exchange desde que abres: en el simulador siempre se ejecuta; en real, si no está puesto no te protege, y en movimientos bruscos puede llenarse peor que tu precio.</small>
+    <small>Cálculo exacto con comisiones de Kraken (0,05 % a mercado, 0,02 % el TP). No predice hacia dónde irá el precio: la dirección la decides tú. Los umbrales de aviso son criterios de prudencia.</small>`;
   box.classList.remove("hidden");
+}
+
+// Hide everything the lab has not validated: direction probabilities, headline, rules, dashboard.
+function applyCleanAnalysisView(analysis) {
+  if (!CLEAN_ANALYSIS_VIEW) return;
+  for (const selector of ["#analysisResult .prob-grid", "#analysisResult .reasons-box", "#analysisResult .analysis-summary-main"]) {
+    const node = document.querySelector(selector);
+    if (node) node.style.display = analysis ? "none" : "";
+  }
+  if (!analysis) return;
+  elements.analysisHeadline.textContent = "Ficha del plan";
+  const engineLabel = document.querySelector("#analysisEngineVersion");
+  if (engineLabel) engineLabel.textContent = "Ficha v2 beta · cálculo exacto, sin predicción de dirección";
+  elements.analysisDecision.textContent = `${timeHorizonLabel(analysis.time_horizon)} · la dirección y la operación las decides tú`;
+  elements.analysisSummary.textContent = "";
+  elements.analysisHighlights.innerHTML = "";
+  elements.analysisKeypoints.innerHTML = "";
+  elements.parameterAdvice.innerHTML = "";
+  elements.analysisInterpretation.innerHTML = "";
+  elements.explainedMetrics.innerHTML = "";
+  elements.observationalRulesPanel.innerHTML = "";
+  elements.analysisReasons.innerHTML = "";
+  if (elements.analysisToggle) {
+    elements.analysisToggle.textContent = fullAnalysisOpen ? "Ocultar datos usados" : "Ver datos usados";
+  }
 }
 
 function renderAnalysisPayload(analysis, fallbackSummary = "") {
@@ -2596,6 +2744,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
   elements.observationalRulesPanel.innerHTML = "";
     elements.dataSourcesBox.innerHTML = "";
     elements.analysisReasons.innerHTML = "";
+    applyCleanAnalysisView(null);
     return;
   }
 
@@ -2655,6 +2804,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
       elements.analysisReasons.appendChild(item);
     }
   }
+  applyCleanAnalysisView(analysis);
 }
 
 function renderAnalysisInterpretation(analysis, metrics) {
@@ -3100,7 +3250,9 @@ function updateAnalysisFullVisibility(hasAnalysis = true) {
     return;
   }
   elements.analysisToggle.classList.toggle("hidden", !hasAnalysis);
-  elements.analysisToggle.textContent = fullAnalysisOpen ? "Ocultar analisis completo" : "Ver analisis completo";
+  elements.analysisToggle.textContent = CLEAN_ANALYSIS_VIEW
+    ? (fullAnalysisOpen ? "Ocultar datos usados" : "Ver datos usados")
+    : (fullAnalysisOpen ? "Ocultar analisis completo" : "Ver analisis completo");
   elements.analysisFull.classList.toggle("hidden", !hasAnalysis || !fullAnalysisOpen);
   document.querySelector("#analysisResult")?.classList.toggle("analysis-expanded", fullAnalysisOpen);
 }

@@ -113,7 +113,9 @@ from operation_observation_learning import (
 from predictive_rule_library import rule_metadata
 from security import create_token, hash_password, is_production, read_token, require_safe_secret, verify_password
 from cost_model import realized_costs, stop_fill_price
-from decision_sheet import build as build_decision_sheet
+from decision_sheet import HORIZON_HOURS as DECISION_SHEET_HOURS, build as build_decision_sheet
+import ficha_contexto
+import ficha_sigma
 from versioning import (
     APP_SEMVER,
     APP_VERSION,
@@ -6002,12 +6004,24 @@ def analyze(payload: TradePayload, session_token: str | None = Cookie(default=No
     result["version_contract"] = version_contract
     result["snapshot"]["version_contract"] = version_contract
     result["data_contract"] = build_data_contract(pre_trade_features=result["snapshot"])
+    try:  # motor v2: sigma distances and validated 24 h touch (informative; never blocks the analysis)
+        sigma_block = ficha_sigma.block(
+            proposal.symbol.upper(), proposal.side, proposal.entry, proposal.stop_loss, proposal.take_profit,
+            DECISION_SHEET_HOURS.get(proposal.time_horizon, 24.0), int(time.time() * 1000),
+        )
+    except Exception as exc:
+        sigma_block = {"available": False, "reason": type(exc).__name__}
     with connect() as db:
         result["ficha_beta"] = build_decision_sheet(
             side=proposal.side, entry=proposal.entry, stop=proposal.stop_loss, take=proposal.take_profit,
             time_horizon=proposal.time_horizon, capital=training_capital(db, int(user["id"])),
             margin=proposal.margin, leverage=proposal.leverage, entry_type=entry_type, analysis=result,
+            sigma=sigma_block,
         )
+        try:  # motor v2: own history (M8), portfolio (CORR-1), FOMC/CPI events; informative only
+            result["ficha_beta"].update(ficha_contexto.build(db, int(user["id"]), dict(symbol=proposal.symbol, side=proposal.side, time_horizon=proposal.time_horizon, entry=proposal.entry, stop_loss=proposal.stop_loss), result["ficha_beta"], int(time.time() * 1000)))
+        except Exception as exc:
+            logger.warning("ficha_contexto failed: %s", type(exc).__name__)
         compact_expired_unselected_analyses(db)
         cursor = db.execute(
             """

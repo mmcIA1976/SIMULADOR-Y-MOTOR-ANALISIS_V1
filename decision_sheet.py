@@ -9,7 +9,7 @@ from __future__ import annotations
 import decision_kit as dk
 
 HORIZON_HOURS = {"intraday_short": 4.0, "intraday_wide": 24.0, "short_swing": 168.0}
-SHEET_VERSION = "ficha-beta-v1"
+SHEET_VERSION = "ficha-beta-v2"
 
 
 def funding_rate_from(result, depth=0):
@@ -44,12 +44,23 @@ def _rounded(x):
     return x
 
 
-def build(*, side, entry, stop, take, time_horizon, capital, margin, leverage, entry_type, analysis=None):
+def liquidation(side, entry, stop, margin, leverage):
+    """Approximate liquidation price (same rule as the simulator, which rejects SLs beyond it)."""
+    lev = float(leverage)
+    move = dk.LIQUIDATION_LOSS_FRACTION / lev
+    price = float(entry) * (1 - move if side == "long" else 1 + move)
+    beyond = (float(stop) <= price) if side == "long" else (float(stop) >= price)
+    return dict(price=price, stop_beyond=beyond, margin_lost=float(margin) * dk.LIQUIDATION_LOSS_FRACTION)
+
+
+def build(*, side, entry, stop, take, time_horizon, capital, margin, leverage, entry_type, analysis=None, sigma=None):
     try:
         rate = funding_rate_from(analysis or {})
         s = dk.sheet(side, float(entry), float(stop), float(take), HORIZON_HOURS.get(time_horizon, 24.0), float(capital),
                      margin=float(margin), leverage=float(leverage), risk_fraction=0.01,
                      entry_type="pending" if entry_type == "pending" else "market", funding_rate_8h=rate or 0.0)
+        s["liquidation"] = liquidation(side, entry, stop, margin, leverage)
+        s["sigma"] = sigma if isinstance(sigma, dict) else {"available": False, "reason": "not_computed"}
         s["funding_source"] = "analysis_latest_rate" if rate is not None else "unavailable_assumed_zero"
         s["sheet_version"] = SHEET_VERSION
         s["available"] = True

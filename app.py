@@ -188,11 +188,15 @@ AVATAR_MIME_TO_EXT = {
     "image/webp": "webp",
 }
 VALID_OPERATION_MODES = {"training", "contest"}
-VALID_TIME_HORIZONS = {"intraday_short", "intraday_wide", "short_swing"}
+VALID_TIME_HORIZONS = {"intraday_short", "intraday_wide", "short_swing", "swing_14d"}
+# Motor v2: horizons analysed only with the decision sheet (no lab.4 engine, nothing stored for its learning).
+FICHA_ONLY_HORIZONS = {"swing_14d"}
+APP_HORIZON_SECONDS = {**HORIZON_SECONDS, "swing_14d": 14 * 86400}
 TIME_HORIZON_DISPLAY_NAMES = {
     "intraday_short": "intradía corto (hasta 4 horas)",
     "intraday_wide": "intradía medio (hasta 24 horas)",
     "short_swing": "intradía largo (hasta 7 días)",
+    "swing_14d": "swing (hasta 14 días)",
 }
 TRAINING_RECHARGE_AMOUNT = 1000.0
 STALE_LEARNING_SUMMARY_MARKERS = (
@@ -497,9 +501,9 @@ def operation_evaluation_expires_at(
     if expiry_value:
         return parse_limit_utc(expiry_value)
     horizon_seconds = int(
-        HORIZON_SECONDS.get(
+        APP_HORIZON_SECONDS.get(
             str(operation.get("time_horizon") or "intraday_short"),
-            HORIZON_SECONDS["intraday_short"],
+            APP_HORIZON_SECONDS["intraday_short"],
         )
     )
     started_at = parse_limit_utc(
@@ -5873,6 +5877,51 @@ def market_snapshot(symbol: str = "BTCUSDT") -> dict:
     )
 
 
+def analyze_ficha_only(user: dict, proposal, entry_type: str) -> dict:
+    """Motor v2 only (14 d): decision sheet, σ, 28 d trend, history and portfolio. The lab.4 engine is not called and
+    nothing is written to recommendations, so its learning never sees these analyses."""
+    hours = DECISION_SHEET_HOURS.get(proposal.time_horizon, 24.0)
+    now_ms = int(time.time() * 1000)
+    try:
+        sigma_block = ficha_sigma.block(proposal.symbol.upper(), proposal.side, proposal.entry, proposal.stop_loss,
+                                        proposal.take_profit, hours, now_ms)
+    except Exception as exc:
+        sigma_block = {"available": False, "reason": type(exc).__name__}
+    funding = {}
+    try:
+        snap = market_data.get_funding_snapshot(proposal.symbol.upper()) or {}
+        if snap.get("lastFundingRate") not in (None, ""):
+            funding = {"last_settled_funding_rate": float(snap["lastFundingRate"])}
+    except Exception:
+        funding = {}
+    with connect() as db:
+        sheet = build_decision_sheet(
+            side=proposal.side, entry=proposal.entry, stop=proposal.stop_loss, take=proposal.take_profit,
+            time_horizon=proposal.time_horizon, capital=training_capital(db, int(user["id"])),
+            margin=proposal.margin, leverage=proposal.leverage, entry_type=entry_type, analysis=funding,
+            sigma=sigma_block,
+        )
+        try:
+            sheet.update(ficha_contexto.build(
+                db, int(user["id"]),
+                dict(symbol=proposal.symbol, side=proposal.side, time_horizon=proposal.time_horizon,
+                     entry=proposal.entry, stop_loss=proposal.stop_loss),
+                sheet, now_ms))
+        except Exception as exc:
+            logger.warning("ficha_contexto failed: %s", type(exc).__name__)
+    return {
+        "recommendation_id": None,
+        "ficha_only": True,
+        "analysis_type": "pre_trade",
+        "engine_family": "ficha_v2",
+        "engine_version": "ficha-v2-14d",
+        "symbol": proposal.symbol.upper(),
+        "side": proposal.side,
+        "time_horizon": proposal.time_horizon,
+        "ficha_beta": sheet,
+    }
+
+
 @app.post("/api/analyze")
 def analyze(payload: TradePayload, session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> dict:
     user = current_user(session_token)
@@ -5907,6 +5956,10 @@ def analyze(payload: TradePayload, session_token: str | None = Cookie(default=No
     if proposal.time_horizon not in VALID_TIME_HORIZONS:
         raise HTTPException(status_code=400, detail="Marco temporal no valido")
     validate_trade_plan(proposal.side, proposal.entry, proposal.stop_loss, proposal.take_profit)
+    if proposal.time_horizon in FICHA_ONLY_HORIZONS:
+        if entry_type == "pending":
+            raise HTTPException(status_code=400, detail="A 14 días solo se admite entrada a mercado")
+        return analyze_ficha_only(user, proposal, entry_type)
     analysis_started_at = time.perf_counter()
     try:
         result = (
@@ -6160,6 +6213,8 @@ def start_operation_observation_session(
                 status_code=409,
                 detail="Solo se puede iniciar la observacion sobre una operacion abierta",
             )
+        if str(operation.get("time_horizon")) in FICHA_ONLY_HORIZONS:
+            raise HTTPException(status_code=409, detail="El seguimiento con el motor anterior no está disponible a 14 días")
         session = create_or_get_observation_session(
             db,
             operation=operation,
@@ -6404,6 +6459,8 @@ def record_operation_observation_checkpoint(
                 status_code=409,
                 detail="La operacion debe seguir abierta para registrar un control exacto",
             )
+        if str(operation.get("time_horizon")) in FICHA_ONLY_HORIZONS:
+            raise HTTPException(status_code=409, detail="El seguimiento con el motor anterior no está disponible a 14 días")
         original_expiry = operation_evaluation_expires_at(db, operation)
 
     quote = require_fresh_worker_market_price(str(operation["symbol"]))
@@ -6609,7 +6666,7 @@ def record_operation_observation_checkpoint(
         )
         analysis_horizon_seconds = int(
             result.get("snapshot", {}).get("evaluation_horizon_seconds")
-            or HORIZON_SECONDS[proposal.time_horizon]
+            or APP_HORIZON_SECONDS[proposal.time_horizon]
         )
         current_view = {
             "engine_version": result.get("engine_version", ENGINE_VERSION),

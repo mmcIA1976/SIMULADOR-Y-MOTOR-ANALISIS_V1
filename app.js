@@ -163,6 +163,7 @@ const TIME_HORIZON_LABELS = {
   intraday_short: "Intradía corto · acumulado hasta 4 h",
   intraday_wide: "Intradía medio · acumulado hasta 24 h",
   short_swing: "Intradía largo · acumulado hasta 7 días",
+  swing_14d: "Swing · hasta 14 días",
 };
 let side = "long";
 let timerId = null;
@@ -2602,30 +2603,233 @@ function eventRows(ev, hours) {
   return { rows, note };
 }
 
+const STOP_DISTANCE_TEXT = [
+  [0.5, "muy cerca: un movimiento normal del precio lo toca casi seguro"],
+  [1.0, "cerca: está dentro del vaivén normal del plazo"],
+  [2.0, "a una distancia normal para el plazo"],
+  [Infinity, "lejos: solo lo toca un movimiento grande"],
+];
+const HISTORY_BIN_TEXT = {
+  "menos de 0,5σ": "muy cerca",
+  "0,5–1σ": "cerca",
+  "1–2σ": "a distancia normal",
+  "más de 2σ": "lejos",
+};
+
+function stopDistanceText(slSigma) {
+  return (STOP_DISTANCE_TEXT.find(([limit]) => slSigma < limit) || STOP_DISTANCE_TEXT[3])[1];
+}
+
+function priceText(value) {
+  if (!Number.isFinite(value)) return "--";
+  const digits = value >= 1000 ? 0 : value >= 10 ? 2 : value >= 1 ? 3 : 5;
+  return esNumber(value, digits);
+}
+
+function halfText(x) {
+  const v = Math.round(x * 2) / 2;
+  return esNumber(v, Number.isInteger(v) ? 0 : 1);
+}
+
+function horizonDays(hours) {
+  return hours === 336 ? 14 : 7;
+}
+
+function horizonText(hours) {
+  return hours === 4 ? "4 horas" : hours === 24 ? "24 horas" : hours === 336 ? "2 semanas" : "1 semana";
+}
+
 function historyRows(h) {
   if (!h || !h.available) return null;
   const rows = [];
   const e = h.edge || {};
   if (e.reading === "not_enough" || !e.n_resolved) {
-    rows.push(["Acierto frente al azar", `aún no hay suficientes operaciones cerradas en TP o SL (${e.n_resolved || 0} de ${e.min_resolved || 50})`]);
+    rows.push(["¿Aciertas más que el azar?", `aún no se puede saber: hacen falta ${e.min_resolved || 50} operaciones cerradas en objetivo o stop y tienes ${e.n_resolved || 0}`]);
   } else {
-    const reading = e.reading === "above_chance" ? "por encima del azar" : e.reading === "below_chance" ? "por debajo del azar" : "sin ventaja demostrada";
-    rows.push(["Acierto frente al azar", `en tus ${e.n_resolved} operaciones resueltas acertaste el TP el ${esPercent(e.tp_share)}; con tus TP y SL, el azar daría ${esPercent(e.mean_p_geo)} → ${reading}`]);
+    const reading = e.reading === "above_chance" ? "aciertas MÁS que el azar" : e.reading === "below_chance" ? "aciertas MENOS que el azar" : "no se distingue del azar";
+    rows.push(["¿Aciertas más que el azar?", `de tus ${e.n_resolved} operaciones cerradas en objetivo o stop, ${Math.round(e.tp_share * 100)} de cada 100 llegaron al objetivo; con las distancias que pusiste, por pura suerte habrían sido unas ${Math.round(e.mean_p_geo * 100)} → ${reading}`]);
   }
   const s = h.sl_sigma || {};
   if (s.n) {
-    rows.push(["Dónde pones el SL", `sueles ponerlo a ${esNumber(s.median, 2)} σ (mediana de ${s.n} operaciones)${Number.isFinite(s.this_plan) ? `; este plan, medido igual, a ${esNumber(s.this_plan, 2)} σ` : ""}`]);
-    for (const b of s.bins || []) rows.push([`SL a ${b.label}`, `acabaron en SL el ${esPercent(b.sl_share, 0)} (${b.n} operaciones)`]);
+    for (const b of s.bins || []) {
+      rows.push([`Stop ${HISTORY_BIN_TEXT[b.label] || b.label}`, `de ${b.n} operaciones así, ${Math.round(b.sl_share * 10)} de cada 10 acabaron en el stop`]);
+    }
+    if (Number.isFinite(s.this_plan)) rows.push(["Este plan", `su stop está ${stopDistanceText(s.this_plan).split(":")[0]}`]);
   }
   const m = h.margin_loss || {};
   if (m.n) {
-    rows.push(["Margen que pierdes en el SL", `con ×${esNumber(m.leverage, 0)}, tu apalancamiento habitual, pierdes de mediana el ${esPercent(m.median, 0)} del margen (1 de cada 10 veces, más del ${esPercent(m.p90, 0)})`]);
+    rows.push(["Cuánto margen pierdes cuando salta el stop", `con tu apalancamiento habitual (×${esNumber(m.leverage, 0)}), normalmente el ${Math.round(m.median * 100)} % del margen; 1 de cada 10 veces, más del ${Math.round(m.p90 * 100)} %`]);
   }
-  const note = `<small>Calculado con tus operaciones cerradas: es tu espejo, no un pronóstico.${s.n ? " La σ de cada operación pasada se aproxima con velas de 1 h de los 30 días previos." : ""}</small>`;
-  return { rows, note };
+  return { rows, note: "<small>Sale de tus operaciones cerradas: es tu espejo, no un pronóstico.</small>" };
 }
 
-function renderDecisionSheet(sheet) {
+function signedUsdt(value) {
+  return `${value > 0 ? "+" : value < 0 ? "−" : ""}${esNumber(Math.abs(value), 0)}`;
+}
+
+function referencePlanHtml(r, index, days) {
+  const [tp, sl, time, total] = r.exits || [];
+  const per100 = (n) => Math.round((100 * n) / total);
+  const results = (r.results || []).map((p) => `${signedUsdt(p[r.side])} (${p.period})`).join(", ");
+  const title = r.tested
+    ? `Versión amplia · la que se probó`
+    : `Versión ajustada · informativa, no es la regla probada`;
+  const rows = [
+    ["Lado", `${sideName(r.side)} (a favor de la tendencia)`],
+    ["Stop", `${priceText(r.stop)}`],
+    ["Objetivo", `${priceText(r.take)}`],
+    ["Cierre", `a los ${days} días si no ha tocado ninguno (lo cierras tú: la app no cierra por tiempo)`],
+    ["Tamaño", `margen de ~${esNumber(r.margin, 0)} USDT a ×2: si salta el stop pierdes ~${esNumber(r.loss_usdt, 0)} USDT (el 1 % de tu capital); si llega al objetivo ganas ~${esNumber(r.win_usdt, 0)} USDT`],
+  ];
+  if (total) {
+    rows.push(["De cada 100 así", `~${per100(tp)} llegaron al objetivo, ~${per100(sl)} al stop y ~${per100(time)} se cerraron a los ${days} días (${r.exits_scope})`]);
+  }
+  rows.push([`Resultado en las pruebas (${sideName(r.side)})`, `${results} USDT por cada 1.000 de capital, arriesgando el 1 % y con comisiones`]);
+  return `
+    <div class="decision-sheet-reference">
+      <strong>${escapeHtml(title)}</strong>
+      <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+      <button type="button" class="decision-sheet-use-reference" data-reference-index="${index}">Usar este plan en el formulario</button>
+    </div>`;
+}
+
+function trendSection(sheet) {
+  const sig = sheet.sigma || {};
+  const t = sig.trend_28d;
+  if (!t) return "";
+  const days = horizonDays(sig.horizon_hours);
+  const head = `<span class="label">¿Vas a favor de lo que ha funcionado?</span>`;
+  if (!t.available) {
+    return `${head}<small>No se pudo calcular la tendencia de 28 días (faltan velas).</small>`;
+  }
+  const down = t.direction === "down";
+  const coin = symbolName(sheet.symbol || "");
+  const lines = [
+    `<p>En los últimos 28 días ${escapeHtml(coin || "el precio")} ha ${down ? "bajado" : "subido"} un ${escapeHtml(esPercent(Math.abs(t.return_28d)))}.
+     Tu plan es ${sideName(sheet.side)}: <strong>${t.aligned ? "va a favor de esa tendencia" : "va en contra de esa tendencia"}</strong>.</p>`,
+    `<p>A ${days} días, lo único que ha ganado dinero en las pruebas del laboratorio (2020–2026, 6 criptos, con comisiones) es abrir a favor de la tendencia de 28 días. Elegir el lado al azar salió peor casi siempre.${t.aligned ? "" : " Tu plan apuesta por lo contrario: puede salir bien, pero no tiene esa evidencia detrás."}</p>`,
+  ];
+  if (!t.tested_pair) {
+    lines.push("<small>Esta cripto no estaba en las pruebas (BTC, ETH, SOL, BNB, XRP e INJ): tómalo solo como dato.</small>");
+  }
+  const refs = t.reference || [];
+  let refHtml = "";
+  if (refs.length) {
+    refHtml = `<span class="label">Plan de referencia · lo que se probó a ${days} días</span>`
+      + refs.map((r, i) => referencePlanHtml(r, i, days)).join("");
+    const wide = refs.find((r) => r.tested) || refs[0];
+    const chosen = sheet.chosen || {};
+    const myStopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
+    const refStopPct = Math.abs(wide.stop - sheet.entry) / sheet.entry;
+    const compare = [
+      ["Lado", sheet.side === wide.side ? `el mismo (${sideName(sheet.side)})` : `el contrario: tú ${sideName(sheet.side)}, la referencia ${sideName(wide.side)}`],
+      ["Distancia del stop", `el tuyo a ${esPercent(myStopPct)} del precio; el de referencia a ${esPercent(refStopPct)}${myStopPct < refStopPct * 0.67 ? " (el tuyo está bastante más cerca: saltará más a menudo)" : myStopPct > refStopPct * 1.5 ? " (el tuyo está bastante más lejos)" : " (parecido)"}`],
+      ["Riesgo", `tú arriesgas el ${esPercent(chosen.risk_fraction)} del capital; la referencia, el 1 %`],
+    ];
+    refHtml += `<span class="label">Tu plan comparado</span><dl>${compare.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+    refHtml += `<details class="decision-sheet-why"><summary>¿Por qué la ganancia por operación es pequeña?</summary>
+      <p>Porque se arriesga solo el 1 % del capital en cada operación. En las pruebas, arriesgar el 2 % dio +20–30 % al año, pero con caídas de la cuenta del 17–31 % por el camino; con el 3 % la cuenta llegó a caer un 44 %, y concentrar la mitad del capital o más en 1–3 posiciones llevó a caídas del 69–95 %. La ganancia sale de repetir muchas operaciones con la misma regla, no de acertar una grande.</p>
+      <p>${refs.length > 1 ? "La versión ajustada no fue la regla probada: se muestra para comparar. " : ""}Aún no está calculado cuántas de cada 100 operaciones acabaron con dinero ganado (incluidas las cerradas por tiempo): lo tiene que calcular el laboratorio.</p>
+    </details>`;
+  }
+  return head + lines.join("") + refHtml;
+}
+
+function stopSection(sheet) {
+  const sig = sheet.sigma || {};
+  const head = `<span class="label">¿Tu stop aguanta el vaivén normal?</span>`;
+  if (!sig.available) return `${head}<small>No se pudo medir cuánto se mueve el precio (faltan velas de los últimos 30 días).</small>`;
+  const coin = symbolName(sheet.symbol || "") || "el precio";
+  const move = sig.sigma_h * sheet.entry;
+  const stopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
+  const takePct = Math.abs(sheet.take - sheet.entry) / sheet.entry;
+  const lines = [
+    `<p>En ${horizonText(sig.horizon_hours)}, ${escapeHtml(coin)} se mueve normalmente ±${escapeHtml(esPercent(sig.sigma_h))} (unos ${escapeHtml(priceText(move))} USDT), según los últimos 30 días.</p>`,
+    `<p>Tu stop está a ${escapeHtml(esPercent(stopPct))} del precio: <strong>${escapeHtml(stopDistanceText(sig.sl_sigma))}</strong>. Tu objetivo está a ${escapeHtml(esPercent(takePct))}.</p>`,
+  ];
+  if (sig.touch_24h) {
+    const tenth = (touch) => {
+      if (!touch || !Number.isFinite(touch.probability)) return null;
+      const n = Math.round(touch.probability * 10);
+      if (touch.bound === "above") return `más de ${n}`;
+      if (n < 1) return "menos de 1";
+      return touch.bound === "below" ? `menos de ${n}` : `unos ${n}`;
+    };
+    const sl = tenth(sig.touch_24h.sl);
+    const tp = tenth(sig.touch_24h.tp);
+    if (sl != null && tp != null) {
+      lines.push(`<p>De cada 10 días como este, el precio llega a la altura de tu stop ${sl} y a la de tu objetivo ${tp} (cada uno por separado, no cuál antes).</p>`);
+    }
+  }
+  return head + lines.join("");
+}
+
+function actionableWarnings(sheet) {
+  const chosen = sheet.chosen || {};
+  const suggested = sheet.suggested || {};
+  const lev = Math.min(Number(chosen.leverage) || 2, 2);
+  const marginFor1 = Number.isFinite(suggested.notional) ? suggested.notional / lev : null;
+  const sizeHint = marginFor1 ? `usa un margen de ~${esNumber(marginFor1, 0)} USDT a ×${esNumber(lev, 0)}` : "baja el margen";
+  const texts = {
+    tp_does_not_cover_costs: "El objetivo no cubre ni las comisiones: aunque acierte, pierdes. Aleja el objetivo.",
+    needs_majority_hits: "Necesitas acertar más de la mitad de las veces para no perder: aleja el objetivo.",
+    reward_below_risk_after_costs: "Si acierta ganas menos de lo que pierdes si falla: aleja el objetivo o acerca el stop.",
+    costs_eat_target: "Las comisiones se comen buena parte de lo que ganarías: el objetivo está demasiado cerca.",
+    risk_above_2pct: `Si salta el stop pierdes el ${esPercent(chosen.risk_fraction)} de tu capital. Para arriesgar el 1 %, ${sizeHint}.`,
+    leverage_above_retail_limit: `En España el máximo para minoristas en cripto es ×2: baja el apalancamiento a ×2${marginFor1 ? ` (para arriesgar el 1 %, margen de ~${esNumber(suggested.notional / 2, 0)} USDT)` : ""}.`,
+    size_capped_by_leverage: "El stop está tan cerca que ni a ×2 llegas a arriesgar el 1 %: el stop está casi encima del precio.",
+  };
+  return (sheet.warnings || [])
+    .filter((w) => w.code !== "stop_beyond_liquidation")
+    .map((w) => texts[w.code] || String(w.text).replace(/(\d)\.(\d)/g, "$1,$2"));
+}
+
+function technicalDetails(sheet) {
+  const chosen = sheet.chosen || {};
+  const suggested = sheet.suggested || {};
+  const liq = sheet.liquidation || {};
+  const sig = sheet.sigma || {};
+  const rows = [];
+  if (sig.available) {
+    rows.push(["σ del plazo (std 5 m de 30 días × √(H·12))", esPercent(sig.sigma_h, 2)]);
+    rows.push(["Distancia del SL / TP", `${esNumber(sig.sl_sigma, 2)} σ / ${esNumber(sig.tp_sigma, 2)} σ`]);
+    if (sig.touch_24h) rows.push(["Toque en 24 h (tabla validada)", `SL ${touchText(sig.touch_24h.sl)} · TP ${touchText(sig.touch_24h.tp)}`]);
+  }
+  rows.push(["Acierto mínimo para no perder", sheet.breakeven_win_rate == null ? "imposible" : esPercent(sheet.breakeven_win_rate)]);
+  rows.push(["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? esNumber(sheet.rr_net, 2) : "--"]);
+  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL (Kraken: 0,05 % a mercado, 0,02 % el TP)`]);
+  rows.push(["Funding", sheet.funding_source === "analysis_latest_rate" ? `${esUsdt(chosen.funding_usdt)} estimado en el plazo` : "no disponible (se asume 0)"]);
+  if (Number.isFinite(liq.price)) rows.push(["Liquidación aproximada", priceText(liq.price)]);
+  rows.push(["Posición para arriesgar 1 %", `${esUsdt(suggested.notional)}${suggested.capped_by_leverage ? " (recortada por el límite ×2)" : ""}`]);
+  const t = sig.trend_28d;
+  if (t && t.available) {
+    const key = t.direction === "down" ? "short" : "long";
+    rows.push(["Tendencia 28 d", `${esPercent(t.return_28d, 2)} · fuente: ${t.source}`]);
+    for (const e of t.evidence || []) {
+      rows.push([`Evidencia ${e.period}`, `neto ${signedUsdt(e.net)} · LONG ${signedUsdt(e.long)} · SHORT ${signedUsdt(e.short)} · azar mejor en ${Number.isFinite(e.null_share) ? esPercent(e.null_share, 0) : "--"}`]);
+    }
+    rows.push(["Geometría probada", "SL 1,5 σ, TP 3 σ, cierre en el plazo; ajustada (SL = TP = 1 σ) solo informativa"]);
+  }
+  return `<details class="decision-sheet-tech"><summary>Ver detalles técnicos</summary>
+    <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+    <small>Cálculo exacto con comisiones; no predice hacia dónde irá el precio. Los umbrales de aviso y las palabras «cerca/lejos» son criterios de prudencia, no medidas validadas.</small>
+  </details>`;
+}
+
+function applyReferencePlan(r) {
+  setSide(r.side);
+  const put = (input, value) => {
+    if (!input) return;
+    input.value = String(value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  put(elements.leverage, 2);
+  put(elements.margin, Number(r.margin.toFixed(2)));
+  put(elements.stopLoss, Number(r.stop.toPrecision(6)));
+  put(elements.takeProfit, Number(r.take.toPrecision(6)));
+}
+
+function renderDecisionSheet(sheet, symbol = "") {
   const box = elements.decisionSheet;
   if (!box) return;
   if (!sheet || !sheet.available) {
@@ -2633,63 +2837,56 @@ function renderDecisionSheet(sheet) {
     box.innerHTML = "";
     return;
   }
+  sheet = { ...sheet, symbol: symbol || (elements.symbol && elements.symbol.value) || "" };
   const chosen = sheet.chosen || {};
-  const suggested = sheet.suggested || {};
-  const breakeven = sheet.breakeven_win_rate;
   const liq = sheet.liquidation || {};
-  const sig = sheet.sigma || {};
-  const funding = sheet.funding_source === "analysis_latest_rate"
-    ? `funding estimado ${esUsdt(chosen.funding_usdt)}`
-    : "funding no disponible (se asume 0)";
-  const rows = [];
-  if (liq.stop_beyond) {
-    rows.push(["Liquidación", `te liquidan a ~${esNumber(liq.price, 2)}, antes de tu SL: pierdes el margen entero (${esUsdt(liq.margin_lost)})`]);
-  } else {
-    rows.push(["Si llega al TP", `${esUsdt(chosen.win_usdt)} netos`]);
-    rows.push(["Si salta el SL", `-${esUsdt(chosen.loss_usdt)} (${esPercent(chosen.risk_fraction)} de tu capital)`]);
-    rows.push(["Liquidación aproximada", `${esNumber(liq.price, 2)} (más allá de tu SL)`]);
-  }
-  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL · ${funding}`]);
-  rows.push(["Para no perder necesitas acertar", breakeven == null ? "imposible: el TP no cubre los costes" : `al menos ${esPercent(breakeven)} de las veces`]);
-  rows.push(["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? esNumber(sheet.rr_net, 2) : "--"]);
-  rows.push(["Tamaño para arriesgar 1 %", `${esUsdt(suggested.notional)} de posición (×${esNumber(Number(suggested.leverage), 2)})${suggested.capped_by_leverage ? " · recortado por el límite ×2" : ""}`]);
-  const sigmaRows = [];
-  if (sig.available) {
-    const hz = sig.horizon_hours === 4 ? "4 h" : sig.horizon_hours === 24 ? "24 h" : "7 días";
-    sigmaRows.push([`Movimiento típico en ${hz} (σ)`, `${esPercent(sig.sigma_h)} del precio`]);
-    sigmaRows.push(["Distancia del SL", `${esNumber(sig.sl_sigma, 2)} σ`]);
-    sigmaRows.push(["Distancia del TP", `${esNumber(sig.tp_sigma, 2)} σ`]);
-    if (sig.touch_24h) {
-      sigmaRows.push(["El precio toca tu SL en 24 h", touchText(sig.touch_24h.sl)]);
-      sigmaRows.push(["El precio toca tu TP en 24 h", touchText(sig.touch_24h.tp)]);
-    }
-  }
-  const sigmaNote = !sig.available
-    ? "<small>No se pudo calcular la σ (faltan velas de 5 m de los últimos 30 días).</small>"
-    : sig.touch_24h
-    ? "<small>Probabilidad de que el precio llegue a cada nivel en 24 h (por separado, no cuál llega antes), según la tabla validada en el laboratorio. Tras periodos muy agitados el precio suele tocar menos de lo que indica.</small>"
-    : "<small>A este plazo el laboratorio no ha validado ninguna probabilidad de toque: solo se da la distancia. Como referencia, 1 σ es el movimiento típico del precio en el plazo.</small>";
-  const warnings = (sheet.warnings || [])
-    .filter((w) => !(liq.stop_beyond && w.code === "stop_beyond_liquidation"))
-    .map((w) => `<li>${escapeHtml(String(w.text).replace(/(\d)\.(\d)/g, "$1,$2"))}</li>`).join("");
-  const blocking = liq.stop_beyond
-    ? `<p class="decision-sheet-block">Este plan no se puede abrir en el simulador: acerca el SL o baja el apalancamiento.</p>`
-    : "";
   const list = (items) => `<dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
   const section = (title, block) => (block ? `<span class="label">${escapeHtml(title)}</span>${block.rows.length ? list(block.rows) : ""}${block.note}` : "");
+  const stake = [];
+  if (liq.stop_beyond) {
+    stake.push(["Si va en tu contra", `te liquidan a ~${priceText(liq.price)}, antes de tu stop: pierdes el margen entero (${esUsdt(liq.margin_lost)})`]);
+  } else {
+    stake.push(["Si llega al objetivo", `ganas ${esUsdt(chosen.win_usdt)}`]);
+    stake.push(["Si salta el stop", `pierdes ${esUsdt(chosen.loss_usdt)}, el ${esPercent(chosen.risk_fraction)} de tu capital`]);
+  }
+  const be = sheet.breakeven_win_rate;
+  stake.push(["Para no perder dinero", be == null
+    ? "imposible: el objetivo no cubre las comisiones"
+    : `de cada 10 operaciones como esta, unas ${halfText(be * 10)} tienen que llegar al objetivo`]);
+  const blocking = liq.stop_beyond
+    ? `<p class="decision-sheet-block">Este plan no se puede abrir en el simulador: acerca el stop o baja el apalancamiento.</p>`
+    : "";
+  const warnings = actionableWarnings(sheet);
+  const sig = sheet.sigma || {};
+  const days = sig.trend_28d ? horizonDays(sig.horizon_hours) : null;
+  const before = [
+    "Pon el stop como orden en el exchange desde que abres: en real, si no está puesto no te protege, y en caídas bruscas puede ejecutarse peor que tu precio.",
+  ];
+  if (days) before.unshift(`Decide ya cuándo cerrar si no toca ni stop ni objetivo: en las pruebas se cerraba a los ${days} días, y la app no lo hace por ti.`);
   box.innerHTML = `
     <span class="label">Ficha del plan · beta</span>
     ${blocking}
-    ${list(rows)}
-    ${warnings ? `<ul class="decision-sheet-warnings">${warnings}</ul>` : ""}
-    <span class="label">Volatilidad</span>
-    ${sigmaRows.length ? list(sigmaRows) : ""}
-    ${sigmaNote}
-    ${section("Eventos en tu plazo", eventRows(sheet.events, sig.horizon_hours))}
-    ${section("Tu cartera", portfolioRows(sheet.portfolio))}
+    <span class="label">Lo que te juegas</span>
+    ${list(stake)}
+    <small>Comisiones ya descontadas. La dirección y la operación las decides tú.</small>
+    ${trendSection(sheet)}
+    ${stopSection(sheet)}
+    ${warnings.length ? `<span class="label">Avisos</span><ul class="decision-sheet-warnings">${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
     ${section("Tu historial", historyRows(sheet.history))}
-    <small>En un exchange real, deja el SL puesto como orden en el exchange desde que abres: en el simulador siempre se ejecuta; en real, si no está puesto no te protege, y en movimientos bruscos puede llenarse peor que tu precio.</small>
-    <small>Cálculo exacto con comisiones de Kraken (0,05 % a mercado, 0,02 % el TP). No predice hacia dónde irá el precio: la dirección la decides tú. Los umbrales de aviso son criterios de prudencia.</small>`;
+    ${section("Tu cartera", portfolioRows(sheet.portfolio))}
+    ${section("Eventos en tu plazo", eventRows(sheet.events, sig.horizon_hours))}
+    <span class="label">Antes de abrir</span>
+    <ul class="decision-sheet-warnings">${before.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
+    ${technicalDetails(sheet)}`;
+  const refs = (sig.trend_28d && sig.trend_28d.reference) || [];
+  box.querySelectorAll(".decision-sheet-use-reference").forEach((button) => {
+    button.addEventListener("click", () => {
+      const r = refs[Number(button.dataset.referenceIndex)];
+      if (!r) return;
+      applyReferencePlan(r);
+      button.textContent = "Cargado en el formulario: pulsa «Analizar operación» para ver su ficha";
+    });
+  });
   box.classList.remove("hidden");
 }
 
@@ -2748,6 +2945,16 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
     return;
   }
 
+  if (analysis.ficha_only) {            // 14 d: only the v2 decision sheet, the old engine is not run
+    fullAnalysisOpen = false;
+    updateAnalysisFullVisibility(false);
+    renderDecisionSheet(analysis.ficha_beta, analysis.symbol);
+    elements.dataSourcesBox.innerHTML = "";
+    applyCleanAnalysisView(analysis);
+    if (elements.analysisToggle) elements.analysisToggle.classList.add("hidden");
+    return;
+  }
+  if (elements.analysisToggle) elements.analysisToggle.classList.remove("hidden");
   updateAnalysisFullVisibility(true);
   renderAnalysisEngineVersion(analysis);
   const isTpSlProbabilityEngine = [
@@ -2782,7 +2989,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
   );
   renderAnalysisHighlights(analysis);
   renderAnalysisKeypoints(analysis);
-  renderDecisionSheet(analysis.ficha_beta);
+  renderDecisionSheet(analysis.ficha_beta, analysis.symbol);
   renderParameterAdvice(analysis.parameter_advice || {});
   renderAnalysisInterpretation(analysis, analysis.explained_metrics || []);
   renderExplainedMetrics(analysis.explained_metrics || [], analysis);

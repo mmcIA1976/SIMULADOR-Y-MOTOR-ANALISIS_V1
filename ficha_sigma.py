@@ -101,9 +101,69 @@ def distances(side, entry, stop, take, sigma):
     return dict(sl=abs(math.log(float(stop) / float(entry))) / sigma, tp=abs(math.log(float(take) / float(entry))) / sigma)
 
 
+TREND_BARS = 28 * 288            # 28 days of 5m candles (C1 / H-V2-1: lookback 672 h)
+TREND_PAIRS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "INJUSDT")
+TREND_TESTED_GEOMETRY = dict(sl_sigma=1.5, tp_sigma=3.0)
+TREND_GEOMETRY_BAND = dict(sl=(1.0, 2.0), tp=(2.0, 4.0))       # display criterion: "close to what was tested"
+# Fase 0 H-V2-1 at 7 d (MOTOR_V2_FASE0_RESULTADOS.md, report strategy-b01364b0): net USDT with 1.000 capital,
+# 1 % risk, x2, Kraken fees + funding; null share = share of random-side runs that did as well.
+TREND_EVIDENCE_7D = (
+    dict(period="2020–22", role="validación", net=731, long=539, short=192, null_share=0.00),
+    dict(period="2023–24", role="desarrollo", net=417, long=602, short=-185, null_share=None),
+    dict(period="2025", role="validación", net=194, long=124, short=70, null_share=0.02),
+    dict(period="2026", role="informativo", net=151, long=22, short=129, null_share=None),
+)
+TREND_SOURCE = "lab fase 0 H-V2-1 (7 d), informe strategy-b01364b0; MOTOR-1a en prueba sellada M7"
+# C1 at 14 d (C_RESULTADOS.md, HIST_2020_2022_RESULTADOS.md): same rule, SL 1,5σ / TP 3σ, close at 14 d; per side.
+# Development 2023-24 (+217) is in-sample and has no per-side figures in the report, so it is not shown.
+TREND_EVIDENCE_14D = (
+    dict(period="2020–22", role="validación", net=370, long=380, short=-10, null_share=0.01),
+    dict(period="2025", role="validación", net=130, long=92, short=38, null_share=0.02),
+    dict(period="2026", role="informativo", net=122, long=23, short=98, null_share=0.20),
+)
+# Reference plans (rule that worked): side = 28 d trend, SL/TP in σ of the horizon, close at the horizon.
+# exits = (tp, sl, time, total) summed over the reported periods; results = net USDT per 1.000, 1 % risk, by side.
+REFERENCE_PLANS = {
+    168: (
+        dict(key="wide", label="amplia", tested=True, sl_sigma=1.5, tp_sigma=3.0, exits=(90, 218, 1582, 1890),
+             exits_scope="2020–2026, 6 criptos",
+             results=(dict(period="2020–22", long=539, short=192), dict(period="2023–24", long=602, short=-185),
+                      dict(period="2025", long=124, short=70), dict(period="2026", long=22, short=129))),
+        dict(key="tight", label="ajustada", tested=False, sl_sigma=1.0, tp_sigma=1.0, exits=(825, 623, 1084, 2532),
+             exits_scope="2020–2026, 6 criptos",
+             results=(dict(period="2020–22", long=637, short=228), dict(period="2023–24", long=692, short=-196),
+                      dict(period="2025", long=101, short=137), dict(period="2026", long=-14, short=199))),
+    ),
+    336: (
+        dict(key="wide", label="amplia", tested=True, sl_sigma=1.5, tp_sigma=3.0, exits=(6, 15, 141, 162),
+             exits_scope="2025, 6 criptos",
+             results=(dict(period="2020–22", long=380, short=-10), dict(period="2025", long=92, short=38),
+                      dict(period="2026", long=23, short=98))),
+    ),
+}
+
+TREND_EVIDENCE = {168: (TREND_EVIDENCE_7D, TREND_SOURCE),
+                  336: (TREND_EVIDENCE_14D, "lab C1 (14 d), C_RESULTADOS y HIST_2020_2022; prueba sellada C1")}
+
+
+def trend_28d(closes, now_ms, side):
+    """Sign of the return over the 28 days before the decision (last closed 5m close vs 28 d earlier)."""
+    last = (int(now_ms) // STEP) * STEP - STEP
+    first = last - TREND_BARS * STEP
+    if last not in closes or first not in closes:
+        return dict(available=False, reason="missing_candles")
+    ret = closes[last] / closes[first] - 1
+    if ret == 0:
+        return dict(available=False, reason="flat")
+    trend_side = "long" if ret > 0 else "short"
+    return dict(available=True, return_28d=float(ret), direction="up" if ret > 0 else "down",
+                aligned=(side == trend_side))
+
+
 def block(symbol, side, entry, stop, take, horizon_hours, now_ms, get_klines=None):
-    """σ block for the decision sheet: σ_H, distances and (24 h only) validated touch probabilities."""
-    s = sigma_h(closes_5m(symbol, now_ms, get_klines), now_ms, horizon_hours)
+    """σ block for the decision sheet: σ_H, distances, (24 h only) validated touch and (7 d only) 28 d trend."""
+    closes = closes_5m(symbol, now_ms, get_klines)
+    s = sigma_h(closes, now_ms, horizon_hours)
     if s is None:
         return dict(available=False, reason="insufficient_5m_history")
     d = distances(side, entry, stop, take, s)
@@ -111,4 +171,21 @@ def block(symbol, side, entry, stop, take, horizon_hours, now_ms, get_klines=Non
                method="std 5m 30 d x sqrt(H*12) (fase 0)")
     if float(horizon_hours) == 24.0:
         out["touch_24h"] = dict(sl=touch_24h(d["sl"]), tp=touch_24h(d["tp"]), source=TOUCH_SOURCE)
+    if int(horizon_hours) in TREND_EVIDENCE:
+        evidence, source = TREND_EVIDENCE[int(horizon_hours)]
+        t = trend_28d(closes, now_ms, side)
+        if t.get("available"):
+            lo_sl, hi_sl = TREND_GEOMETRY_BAND["sl"]
+            lo_tp, hi_tp = TREND_GEOMETRY_BAND["tp"]
+            t.update(tested_pair=symbol in TREND_PAIRS, evidence=list(evidence), source=source, horizon_hours=float(horizon_hours),
+                     tested_geometry=TREND_TESTED_GEOMETRY,
+                     geometry_close=(lo_sl <= d["sl"] <= hi_sl) and (lo_tp <= d["tp"] <= hi_tp))
+        if t.get("available"):
+            trend_side = "long" if t["direction"] == "up" else "short"
+            sign = 1.0 if trend_side == "long" else -1.0
+            t["reference"] = [dict(r, side=trend_side, horizon_hours=float(horizon_hours),
+                                   stop=float(entry) * math.exp(-sign * r["sl_sigma"] * s),
+                                   take=float(entry) * math.exp(sign * r["tp_sigma"] * s))
+                              for r in REFERENCE_PLANS.get(int(horizon_hours), ())]
+        out["trend_28d"] = t
     return out

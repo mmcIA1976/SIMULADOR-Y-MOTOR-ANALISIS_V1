@@ -93,6 +93,8 @@ def build(*, side, entry, stop, take, time_horizon, capital, margin, leverage, e
             trend["reference"] = reference_sizing(trend["reference"], entry, capital,
                                                   HORIZON_HOURS.get(time_horizon, 24.0), rate or 0.0)
         s["funding_source"] = "analysis_latest_rate" if rate is not None else "unavailable_assumed_zero"
+        fees = dk.PROFILES[fee_profile()]
+        s["fees"] = dict(maker=fees["maker"], taker=fees["taker"], venue=fees["venue"])
         s["sheet_version"] = SHEET_VERSION
         s["available"] = True
         return _rounded(s)

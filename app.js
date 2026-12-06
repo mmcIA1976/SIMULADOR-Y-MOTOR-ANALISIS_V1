@@ -2830,6 +2830,102 @@ function applyReferencePlan(r) {
   put(elements.takeProfit, Number(r.take.toPrecision(6)));
 }
 
+function feeRateText(rate) {
+  return `${esNumber(rate * 100, 3).replace(/0$/, "")} %`;
+}
+
+// Plain breakdown of what the plan wins or loses: price move, each fee (which order, which rate) and funding.
+function stakeBreakdown(sheet) {
+  const c = sheet.chosen || {};
+  const u = sheet.per_notional || {};
+  const fees = sheet.fees || {};
+  const n = Number(c.notional);
+  if (!Number.isFinite(n) || !Number.isFinite(u.move_tp)) return "";
+  const pending = sheet.entry_type === "pending";
+  const entryFee = n * u.fee_entry;
+  const entryLabel = pending
+    ? `Comisión de entrada (orden límite, ${feeRateText(fees.maker)})`
+    : `Comisión de entrada (orden a mercado, ${feeRateText(fees.taker)})`;
+  const days = sheet.horizon_hours >= 24 ? `${esNumber(sheet.horizon_hours / 24, 0)} días` : `${esNumber(sheet.horizon_hours, 0)} h`;
+  const fundingKnown = sheet.funding_source === "analysis_latest_rate";
+  const funding = n * (u.funding || 0);
+  const fundingLabel = fundingKnown
+    ? `Funding estimado si sigue abierta ${days} (${funding < 0 ? "lo pagas" : "lo cobras"})`
+    : "Funding (dato no disponible: se cuenta 0)";
+  const line = (label, value) => `<tr><td>${escapeHtml(label)}</td><td class="num">${escapeHtml(value)}</td></tr>`;
+  const signed = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${esNumber(Math.abs(v), 3)}`;
+  const block = (title, move, exitLabel, exitFee, total, totalText) => `
+    <table class="decision-sheet-breakdown">
+      <caption>${escapeHtml(title)}</caption>
+      ${line("Movimiento del precio hasta ahí", signed(move))}
+      ${line(entryLabel, signed(-entryFee))}
+      ${line(exitLabel, signed(-exitFee))}
+      ${line(fundingLabel, signed(funding))}
+      <tr class="total"><td>${escapeHtml(totalText)}</td><td class="num">${escapeHtml(signed(total))} USDT</td></tr>
+    </table>`;
+  const posText = `Posición de ${esUsdt(n)} (${esUsdt(Number(c.margin))} de margen × ${esNumber(Number(c.leverage), 0)}). Comisiones de ${/hyperliquid/i.test(fees.venue || "") ? "Hyperliquid (nivel base, sin descuentos)" : escapeHtml(fees.venue || "")}, sobre el tamaño de la posición.`;
+  return `<small>${posText}</small>`
+    + block("Si llega al objetivo", n * u.move_tp, `Comisión de salida en el objetivo (orden límite, ${feeRateText(fees.maker)})`, n * u.fee_tp, c.win_usdt, "Ganas en total")
+    + block("Si salta el stop", -n * u.move_sl, `Comisión de salida en el stop (orden a mercado, ${feeRateText(fees.taker)})`, n * u.fee_sl, -c.loss_usdt, `Pierdes en total (el ${esPercent(c.risk_fraction)} de tu capital)`);
+}
+
+// "A favor / en contra" in plain words: the plan's shape alone is a fair bet minus costs; only an edge
+// (28 d trend at 7/14 d, validated in the lab) can tip it. Chance = driftless first touch (log distances).
+function planVerdict(sheet) {
+  const e = Number(sheet.entry), sl = Number(sheet.stop), tp = Number(sheet.take);
+  const be = sheet.breakeven_win_rate;
+  const head = `<span class="label">¿Este plan juega a favor o en contra?</span>`;
+  if (be == null) {
+    return `${head}<p class="decision-sheet-verdict against"><strong>En contra:</strong> el objetivo no cubre ni las comisiones; aunque llegue, pierdes.</p>`;
+  }
+  const a = Math.abs(Math.log(e / sl));
+  const b = Math.abs(Math.log(tp / e));
+  const chance = a / (a + b);
+  const chance100 = Math.round(chance * 100);
+  const need100 = Math.round(be * 100);
+  const gap = need100 > chance100
+    ? "un poco más por las comisiones (y el funding, si lo pagas). O sea, el plan por sí solo es una apuesta justa menos los costes."
+    : need100 < chance100
+      ? "algo menos, porque el funding que cobrarías si sigue abierta todo el plazo compensa las comisiones. O sea, el plan por sí solo es una apuesta casi justa."
+      : "las mismas, porque comisiones y funding casi se compensan. O sea, el plan por sí solo es una apuesta justa, ni a favor ni en contra.";
+  const sig = sheet.sigma || {};
+  const t = sig.trend_28d;
+  const edge = sheet.history && sheet.history.edge;
+  let verdict, cls, why;
+  if (t && t.available && t.tested_pair) {
+    const days = horizonDays(sig.horizon_hours);
+    if (t.aligned) {
+      verdict = "A favor";
+      cls = "favor";
+      why = `va con la tendencia de 28 días, lo único que ha dado ventaja sobre el azar a ${days} días en las pruebas.`
+        + (t.geometry_close ? "" : " Ojo: esa ventaja se midió con otro stop y otro objetivo (los del plan de referencia), así que con los tuyos puede ser menor.");
+    } else {
+      verdict = "En contra";
+      cls = "against";
+      why = `va contra la tendencia de 28 días, que es lo único que ha dado ventaja a ${days} días en las pruebas, y además pagas comisiones.`;
+    }
+  } else {
+    verdict = "Azar, sin ventaja";
+    cls = "against";
+    why = (t && t.available
+      ? "esta cripto no estaba en las pruebas, así que no hay ninguna ventaja demostrada."
+      : "a este plazo el laboratorio no ha encontrado nada que dé ventaja sobre el azar.")
+      + (need100 > chance100
+        ? " A la larga, operaciones así pierden lo que se llevan las comisiones."
+        : " A la larga, operaciones así quedan en torno a cero.");
+  }
+  const parts = [
+    `<p class="decision-sheet-verdict ${cls}"><strong>${verdict}:</strong> ${escapeHtml(why)}</p>`,
+    `<p>Por qué: si el precio se moviera al azar, con tu stop y tu objetivo llegaría antes al objetivo unas <strong>${chance100} de cada 100</strong> veces. Para no perder dinero necesitas unas <strong>${need100}</strong>, ${gap}</p>`,
+    `<p>Mover el stop o el objetivo no lo arregla: si acercas el objetivo llegas más veces pero ganas menos cada vez, y al revés; se compensa. Lo único que lo pone a favor es tener una ventaja real sobre el azar.</p>`,
+  ];
+  if (edge && edge.reading && edge.reading !== "not_enough") {
+    const mine = edge.reading === "above_chance" ? "por encima del azar" : edge.reading === "below_chance" ? "por debajo del azar" : "igual que el azar";
+    parts.push(`<small>Tu historial: hasta ahora aciertas ${mine} (lo ves abajo, en «Tu historial»).</small>`);
+  }
+  return head + parts.join("");
+}
+
 function renderDecisionSheet(sheet, symbol = "") {
   const box = elements.decisionSheet;
   if (!box) return;
@@ -2844,16 +2940,13 @@ function renderDecisionSheet(sheet, symbol = "") {
   const list = (items) => `<dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
   const section = (title, block) => (block ? `<span class="label">${escapeHtml(title)}</span>${block.rows.length ? list(block.rows) : ""}${block.note}` : "");
   const stake = [];
+  let breakdown = "";
   if (liq.stop_beyond) {
     stake.push(["Si va en tu contra", `te liquidan a ~${priceText(liq.price)}, antes de tu stop: pierdes el margen entero (${esUsdt(liq.margin_lost)})`]);
   } else {
-    stake.push(["Si llega al objetivo", `ganas ${esUsdt(chosen.win_usdt)}`]);
-    stake.push(["Si salta el stop", `pierdes ${esUsdt(chosen.loss_usdt)}, el ${esPercent(chosen.risk_fraction)} de tu capital`]);
+    breakdown = stakeBreakdown(sheet);
   }
-  const be = sheet.breakeven_win_rate;
-  stake.push(["Para no perder dinero", be == null
-    ? "imposible: el objetivo no cubre las comisiones"
-    : `de cada 10 operaciones como esta, unas ${halfText(be * 10)} tienen que llegar al objetivo`]);
+  const verdict = planVerdict(sheet);
   const blocking = liq.stop_beyond
     ? `<p class="decision-sheet-block">Este plan no se puede abrir en el simulador: acerca el stop o baja el apalancamiento.</p>`
     : "";
@@ -2868,8 +2961,10 @@ function renderDecisionSheet(sheet, symbol = "") {
     <span class="label">Ficha del plan · beta</span>
     ${blocking}
     <span class="label">Lo que te juegas</span>
+    ${breakdown}
     ${list(stake)}
-    <small>Comisiones ya descontadas. La dirección y la operación las decides tú.</small>
+    ${verdict}
+    <small>La dirección y la operación las decides tú.</small>
     ${trendSection(sheet)}
     ${stopSection(sheet)}
     ${warnings.length ? `<span class="label">Avisos</span><ul class="decision-sheet-warnings">${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}

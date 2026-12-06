@@ -4261,3 +4261,61 @@ select.field-error {
 .decision-sheet details dl {
   margin-top: 8px;
 }
+
+.decision-sheet-breakdown {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+
+.decision-sheet-breakdown caption {
+  text-align: left;
+  font-weight: 700;
+  padding: 4px 0;
+}
+
+.decision-sheet-breakdown td {
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(60, 120, 200, 0.12);
+}
+
+.decision-sheet-breakdown td.num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.decision-sheet-breakdown tr.total td {
+  font-weight: 700;
+  border-bottom: none;
+}
+
+.decision-sheet p strong {
+  display: inline;
+  font-size: inherit;
+  line-height: inherit;
+  margin: 0;
+}
+
+.decision-sheet-reference > strong {
+  display: block;
+  font-size: 1rem;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.decision-sheet-verdict {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 1rem;
+}
+
+.decision-sheet-verdict.favor {
+  background: #e7f5ec;
+  color: #14532d;
+}
+
+.decision-sheet-verdict.against {
+  background: #fdecea;
+  color: #8a1c1c;
+}

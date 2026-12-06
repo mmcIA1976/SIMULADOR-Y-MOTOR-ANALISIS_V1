@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 import decision_kit as dk
-from decision_sheet import HORIZON_HOURS
+from decision_sheet import HORIZON_HOURS, fee_profile
 
 HOUR = 3_600_000
 DAY = 86_400_000
@@ -209,7 +209,7 @@ def loss_at_sl(op):
     """USDT lost if this position's SL fills (fees included; the whole margin if the SL is beyond liquidation)."""
     side, e, sl, tp = op["side"], float(op["entry"]), float(op["stop_loss"]), float(op["take_profit"])
     margin, lev = float(op["margin"]), float(op["leverage"])
-    unit = dk.per_notional(side, e, sl, tp, 0.0, dk.PROFILES[dk.DEFAULT_PROFILE])
+    unit = dk.per_notional(side, e, sl, tp, 0.0, dk.PROFILES[fee_profile()])
     if not dk.stop_before_liquidation(unit["move_sl"], lev):
         return margin * dk.LIQUIDATION_LOSS_FRACTION
     return margin * lev * unit["loss"]

@@ -6,10 +6,18 @@ never blocks an analysis; it returns {"available": False, "error": ...} instead.
 """
 from __future__ import annotations
 
+import cost_model
 import decision_kit as dk
 
 HORIZON_HOURS = {"intraday_short": 4.0, "intraday_wide": 24.0, "short_swing": 168.0, "swing_14d": 336.0}
 SHEET_VERSION = "ficha-beta-v2"
+SIM_MAX_LEVERAGE = 10.0          # the user simulator allows up to x10 (Hyperliquid-like)
+
+
+def fee_profile():
+    """Same fee profile as the simulator closes (cost_model), if the kit knows it."""
+    name = cost_model.active_profile()[0]
+    return name if name in dk.PROFILES else dk.DEFAULT_PROFILE
 
 
 def funding_rate_from(result, depth=0):
@@ -57,7 +65,7 @@ def reference_sizing(reference, entry, capital, hours, funding_rate, risk_fracti
     """Margin (at x2) that risks `risk_fraction` of capital at the reference plan's SL, and its outcomes."""
     out = []
     for r in reference or []:
-        unit = dk.per_notional(r["side"], float(entry), r["stop"], r["take"], hours, dk.PROFILES[dk.DEFAULT_PROFILE],
+        unit = dk.per_notional(r["side"], float(entry), r["stop"], r["take"], hours, dk.PROFILES[fee_profile()],
                                "market", funding_rate)
         notional = float(capital) * risk_fraction / unit["loss"]
         out.append(dict(r, risk_fraction=risk_fraction, leverage=leverage, notional=notional, margin=notional / leverage,
@@ -70,7 +78,14 @@ def build(*, side, entry, stop, take, time_horizon, capital, margin, leverage, e
         rate = funding_rate_from(analysis or {})
         s = dk.sheet(side, float(entry), float(stop), float(take), HORIZON_HOURS.get(time_horizon, 24.0), float(capital),
                      margin=float(margin), leverage=float(leverage), risk_fraction=0.01,
-                     entry_type="pending" if entry_type == "pending" else "market", funding_rate_8h=rate or 0.0)
+                     entry_type="pending" if entry_type == "pending" else "market", funding_rate_8h=rate or 0.0,
+                     profile=fee_profile())
+        if s["suggested"]["max_leverage"] is None:          # no retail cap at this venue: the simulator's x10 applies
+            sized = dk.size_for_risk(float(capital), 0.01, s["per_notional"], SIM_MAX_LEVERAGE)
+            s["suggested"] = dict(sized, risk_target=0.01, max_leverage=SIM_MAX_LEVERAGE,
+                                  stop_before_liquidation=dk.stop_before_liquidation(s["per_notional"]["move_sl"],
+                                                                                      sized["leverage"]))
+            s["warnings"] = dk.warnings(s)
         s["liquidation"] = liquidation(side, entry, stop, margin, leverage)
         s["sigma"] = sigma if isinstance(sigma, dict) else {"available": False, "reason": "not_computed"}
         trend = s["sigma"].get("trend_28d") or {}

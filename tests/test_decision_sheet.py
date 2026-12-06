@@ -39,7 +39,7 @@ class SheetTests(unittest.TestCase):
     def test_horizons_and_pending_entry(self):
         self.assertEqual(self.build(time_horizon='intraday_short')['horizon_hours'], 4.0)
         self.assertEqual(self.build(time_horizon='short_swing')['horizon_hours'], 168.0)
-        self.assertEqual(self.build(entry_type='pending')['per_notional']['fee_entry'], 0.0002)
+        self.assertEqual(self.build(entry_type='pending')['per_notional']['fee_entry'], 0.00015)   # Hyperliquid maker
 
     def test_funding_rate_found_in_nested_analysis(self):
         analysis = {'snapshot': {'derivatives': {'funding_rate_pct': 0.01}}}
@@ -53,9 +53,17 @@ class SheetTests(unittest.TestCase):
         s = self.build(stop=99000.0)                               # stop above entry for a LONG
         self.assertEqual(s, {'available': False, 'sheet_version': ds.SHEET_VERSION, 'error': 'ValueError'})
 
-    def test_leverage_warning_for_x10(self):
+    def test_leverage_warning_only_above_simulator_x10(self):
         codes = {w['code'] for w in self.build(margin=100.0, leverage=10.0)['warnings']}
+        self.assertNotIn('leverage_above_retail_limit', codes)
+        codes = {w['code'] for w in self.build(margin=50.0, leverage=20.0)['warnings']}
         self.assertIn('leverage_above_retail_limit', codes)
+
+    def test_suggested_size_capped_at_x10(self):
+        s = self.build(stop=96395.0, take=96600.0)               # stop 0.005 % away: 1 % risk needs > x10
+        self.assertEqual(s['suggested']['max_leverage'], 10.0)
+        self.assertTrue(s['suggested']['capped_by_leverage'])
+        self.assertAlmostEqual(s['suggested']['notional'], 10000.0, places=3)
 
     def test_sheet_is_small(self):
         import json

@@ -249,10 +249,11 @@ function getConfig() {
 }
 
 function syncMarketEntry() {
-  if (entryMode !== "market" || selectedOperationId !== null || !hasFreshCurrentPriceForSymbol(elements.symbol.value)) {
+  if (entryMode !== "market" || selectedOperationId !== null) {
     return;
   }
-  elements.entry.value = priceInputValue(currentPrice);
+  // A market entry only takes a fresh price of the selected pair; never keep an old or another pair's price.
+  elements.entry.value = hasFreshCurrentPriceForSymbol(elements.symbol.value) ? priceInputValue(currentPrice) : "";
 }
 
 function setEntryMode(nextMode) {
@@ -2767,7 +2768,7 @@ function stopSection(sheet) {
 function actionableWarnings(sheet) {
   const chosen = sheet.chosen || {};
   const suggested = sheet.suggested || {};
-  const lev = Math.min(Number(chosen.leverage) || 2, 2);
+  const lev = Math.min(Number(chosen.leverage) || 2, 10);
   const marginFor1 = Number.isFinite(suggested.notional) ? suggested.notional / lev : null;
   const sizeHint = marginFor1 ? `usa un margen de ~${esNumber(marginFor1, 0)} USDT a ×${esNumber(lev, 0)}` : "baja el margen";
   const texts = {
@@ -2776,8 +2777,8 @@ function actionableWarnings(sheet) {
     reward_below_risk_after_costs: "Si acierta ganas menos de lo que pierdes si falla: aleja el objetivo o acerca el stop.",
     costs_eat_target: "Las comisiones se comen buena parte de lo que ganarías: el objetivo está demasiado cerca.",
     risk_above_2pct: `Si salta el stop pierdes el ${esPercent(chosen.risk_fraction)} de tu capital. Para arriesgar el 1 %, ${sizeHint}.`,
-    leverage_above_retail_limit: `En España el máximo para minoristas en cripto es ×2: baja el apalancamiento a ×2${marginFor1 ? ` (para arriesgar el 1 %, margen de ~${esNumber(suggested.notional / 2, 0)} USDT)` : ""}.`,
-    size_capped_by_leverage: "El stop está tan cerca que ni a ×2 llegas a arriesgar el 1 %: el stop está casi encima del precio.",
+    leverage_above_retail_limit: `El simulador permite como máximo ×10: baja el apalancamiento${marginFor1 ? ` (para arriesgar el 1 %, margen de ~${esNumber(suggested.notional / 10, 0)} USDT a ×10)` : ""}.`,
+    size_capped_by_leverage: "El stop está tan cerca que ni a ×10 llegas a arriesgar el 1 %: el stop está casi encima del precio.",
   };
   return (sheet.warnings || [])
     .filter((w) => w.code !== "stop_beyond_liquidation")
@@ -2797,10 +2798,10 @@ function technicalDetails(sheet) {
   }
   rows.push(["Acierto mínimo para no perder", sheet.breakeven_win_rate == null ? "imposible" : esPercent(sheet.breakeven_win_rate)]);
   rows.push(["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? esNumber(sheet.rr_net, 2) : "--"]);
-  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL (Kraken: 0,05 % a mercado, 0,02 % el TP)`]);
+  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL (Hyperliquid: 0,045 % a mercado, 0,015 % el TP con orden límite)`]);
   rows.push(["Funding", sheet.funding_source === "analysis_latest_rate" ? `${esUsdt(chosen.funding_usdt)} estimado en el plazo` : "no disponible (se asume 0)"]);
   if (Number.isFinite(liq.price)) rows.push(["Liquidación aproximada", priceText(liq.price)]);
-  rows.push(["Posición para arriesgar 1 %", `${esUsdt(suggested.notional)}${suggested.capped_by_leverage ? " (recortada por el límite ×2)" : ""}`]);
+  rows.push(["Posición para arriesgar 1 %", `${esUsdt(suggested.notional)}${suggested.capped_by_leverage ? " (recortada por el máximo ×10)" : ""}`]);
   const t = sig.trend_28d;
   if (t && t.available) {
     const key = t.direction === "down" ? "short" : "long";
@@ -6185,6 +6186,7 @@ elements.symbol.addEventListener("change", () => {
   currentPrice = null;
   currentPriceSymbol = symbol;
   currentPriceIsStale = false;
+  syncMarketEntry();
   resetHistory({ fetchLatest: false });
   updateMetrics();
   if (selectedOperationId === null) {

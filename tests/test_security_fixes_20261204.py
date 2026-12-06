@@ -62,8 +62,8 @@ class ManualCloseTests(unittest.TestCase):
     def test_client_price_is_ignored_and_worker_price_sets_pnl(self):
         result, params = self.run_close(client_price=1_000_000.0, worker_price=102.0)
         self.assertEqual(params[1], 102.0)                       # close_price stored
-        # Net of taker fees on entry (50 * 0.0005) and exit (51 * 0.0005), from the worker price, not 1e6.
-        self.assertAlmostEqual(result["final_pnl"], 1.0 - 0.025 - 0.0255, places=4)
+        # Net of Hyperliquid taker fees on entry (50 * 0.00045) and exit (51 * 0.00045), from the worker price, not 1e6.
+        self.assertAlmostEqual(result["final_pnl"], 1.0 - 50 * 0.00045 - 51 * 0.00045, places=4)
         evidence = json.loads(params[8])
         costs = json.loads(params[13])
         self.assertEqual((costs["gross_pnl"], costs["entry_role"], costs["exit_role"]), (1.0, "taker", "taker"))
@@ -72,7 +72,7 @@ class ManualCloseTests(unittest.TestCase):
 
     def test_close_price_is_optional_for_clients(self):
         result, params = self.run_close(client_price=None, worker_price=98.0)
-        self.assertAlmostEqual(result["final_pnl"], -1.0 - 0.025 - 0.0245, places=4)
+        self.assertAlmostEqual(result["final_pnl"], -1.0 - 50 * 0.00045 - 49 * 0.00045, places=4)
 
 
 class SecretTests(unittest.TestCase):

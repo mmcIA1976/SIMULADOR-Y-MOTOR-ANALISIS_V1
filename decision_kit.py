@@ -17,6 +17,7 @@ VERSION = 'decision-kit-v1'
 PROFILES = {
     'kraken_eu_perp': dict(maker=0.0002, taker=0.0005, venue='Kraken EEA perpetuals (MiFID)', max_retail_leverage_es=2.0),
     'binance_usdm_perp': dict(maker=0.0002, taker=0.0005, venue='Binance USD-M perpetuals VIP0', max_retail_leverage_es=None),
+    'hyperliquid_perp': dict(maker=0.00015, taker=0.00045, venue='Hyperliquid perps base tier', max_retail_leverage_es=None),
 }
 DEFAULT_PROFILE = 'kraken_eu_perp'
 FUNDING_INTERVAL_HOURS = 8.0

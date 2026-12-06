@@ -13,19 +13,19 @@ def op(side="long", entry_type="market"):
 
 
 class CostModelTests(unittest.TestCase):
-    def test_default_profile_is_regulated_eu_perpetuals(self):
+    def test_default_profile_is_hyperliquid_base_tier(self):
         name, profile = cost_model.active_profile()
-        self.assertEqual(name, "kraken_eu_perp")
-        self.assertEqual((profile["maker"], profile["taker"]), (0.0002, 0.0005))
+        self.assertEqual(name, "hyperliquid_perp")
+        self.assertEqual((profile["maker"], profile["taker"]), (0.00015, 0.00045))
 
     def test_take_profit_exit_is_maker_and_stop_is_taker(self):
         tp = cost_model.realized_costs(op(), 102.0, "take_profit")
         self.assertEqual((tp["entry_role"], tp["exit_role"]), ("taker", "maker"))
         self.assertAlmostEqual(tp["gross_pnl"], 2.0)
-        self.assertAlmostEqual(tp["net_pnl"], 2.0 - 100 * 0.0005 - 102 * 0.0002, places=4)
+        self.assertAlmostEqual(tp["net_pnl"], 2.0 - 100 * 0.00045 - 102 * 0.00015, places=4)
         sl = cost_model.realized_costs(op(), 98.0, "stop_loss")
         self.assertEqual(sl["exit_role"], "taker")
-        self.assertAlmostEqual(sl["net_pnl"], -2.0 - 0.05 - 98 * 0.0005, places=4)
+        self.assertAlmostEqual(sl["net_pnl"], -2.0 - 0.045 - 98 * 0.00045, places=4)
 
     def test_filled_limit_entry_pays_maker(self):
         self.assertEqual(cost_model.realized_costs(op(entry_type="pending"), 102.0, "take_profit")["entry_role"], "maker")

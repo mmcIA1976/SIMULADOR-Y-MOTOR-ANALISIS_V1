@@ -1,8 +1,8 @@
 """Realistic trading costs for simulated closes: fees, funding and SL slippage.
 
-Default profile = the regulated venue chosen for a future live deployment from
-Spain (Kraken EEA perpetuals, MiFID/CySEC): maker 0.02 %, taker 0.05 % on
-notional, continuous funding. Funding is approximated with Binance USD-M
+Default profile = Hyperliquid perps, base tier (user decision 06/12/2026: the
+user simulator trades as on Hyperliquid, leverage up to x10): maker 0.015 %,
+taker 0.045 % on notional; Hyperliquid settles funding hourly. Funding is approximated with Binance USD-M
 historical funding of the same symbol (the market the simulator already uses).
 Profiles are configurable with SIM_COST_PROFILE; fees are always explicit.
 """
@@ -18,7 +18,7 @@ PROFILES = {
     "hyperliquid_perp": dict(maker=0.00015, taker=0.00045, venue="Hyperliquid perps base tier", max_retail_leverage_es=None),
     "coinbase_spot_eu": dict(maker=0.0025, taker=0.0050, venue="Coinbase Advanced spot EU", max_retail_leverage_es=1),
 }
-DEFAULT_PROFILE = "kraken_eu_perp"
+DEFAULT_PROFILE = "hyperliquid_perp"
 FundingLoader = Callable[[str, int, int], list]
 
 

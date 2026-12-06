@@ -3197,7 +3197,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
     if (elements.analysisToggle) elements.analysisToggle.classList.add("hidden");
     return;
   }
-  if (elements.analysisToggle) elements.analysisToggle.classList.remove("hidden");
+  if (elements.analysisToggle && !CLEAN_ANALYSIS_VIEW) elements.analysisToggle.classList.remove("hidden");
   updateAnalysisFullVisibility(true);
   renderAnalysisEngineVersion(analysis);
   const isTpSlProbabilityEngine = [
@@ -3697,6 +3697,14 @@ function formatSignedPercent(value) {
 
 function updateAnalysisFullVisibility(hasAnalysis = true) {
   if (!elements.analysisToggle || !elements.analysisFull) {
+    return;
+  }
+  if (CLEAN_ANALYSIS_VIEW) {
+    // The old engine's "data used" panel does not describe the sheet: never offer it.
+    fullAnalysisOpen = false;
+    elements.analysisToggle.classList.add("hidden");
+    elements.analysisFull.classList.add("hidden");
+    document.querySelector("#analysisResult")?.classList.remove("analysis-expanded");
     return;
   }
   elements.analysisToggle.classList.toggle("hidden", !hasAnalysis);

@@ -2926,6 +2926,149 @@ function planVerdict(sheet) {
   return head + parts.join("");
 }
 
+function horizonShort(hours) {
+  return hours === 4 ? "4 h" : hours === 24 ? "24 h" : hours === 336 ? "2 semanas" : "1 semana";
+}
+
+// Short verdict for the banner: [kind, title, one line].
+function verdictLine(sheet) {
+  const sig = sheet.sigma || {};
+  const t = sig.trend_28d;
+  const coin = symbolName(sheet.symbol) || "el precio";
+  if (sheet.breakeven_win_rate == null) return ["against", "En contra", "el objetivo no cubre ni las comisiones"];
+  if (t && t.available && t.tested_pair) {
+    const trend = `${esPercent(t.return_28d, 0).replace("-", "−")}`;
+    return t.aligned
+      ? ["favor", "A favor", `vas con la tendencia de 28 días de ${coin} (${trend}), lo único con ventaja probada a ${horizonShort(sig.horizon_hours)}`]
+      : ["against", "En contra", `vas contra la tendencia de 28 días de ${coin} (${trend}), lo único con ventaja probada a ${horizonShort(sig.horizon_hours)}`];
+  }
+  return ["neutral", "Sin ventaja", t && t.available
+    ? "esta cripto no está en las pruebas: es azar menos comisiones"
+    : `a ${horizonShort(sig.horizon_hours)} no hay ninguna ventaja probada: es azar menos comisiones`];
+}
+
+function priceLadder(sheet) {
+  const sig = sheet.sigma || {};
+  const liq = sheet.liquidation || {};
+  const e = Number(sheet.entry), sl = Number(sheet.stop), tp = Number(sheet.take);
+  const marks = [
+    { v: sl, label: "stop", cls: "sl" },
+    { v: e, label: "entrada", cls: "entry" },
+    { v: tp, label: "objetivo", cls: "tp" },
+  ];
+  if (Number.isFinite(liq.price) && liq.price > 0) marks.push({ v: liq.price, label: "liquidación", cls: "liq" });
+  let band = null;
+  if (sig.available && Number.isFinite(sig.sigma_h)) band = [e * Math.exp(-sig.sigma_h), e * Math.exp(sig.sigma_h)];
+  const values = marks.map((m) => m.v).concat(band || []);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const pad = (hi - lo) * 0.06 || e * 0.01;
+  const x = (v) => (100 * (v - (lo - pad))) / (hi - lo + 2 * pad);
+  const bandHtml = band
+    ? `<div class="ladder-band" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%"></div>
+       <div class="ladder-band-label" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%">vaivén normal en ${horizonShort(sig.horizon_hours)} (±${esPercent(sig.sigma_h, 0)})</div>`
+    : "";
+  return `<div class="ladder">${bandHtml}<div class="ladder-axis"></div>${marks.map((m) => `
+    <div class="ladder-mark ${m.cls}" style="left:${x(m.v)}%"><span>${m.label}<br>${priceText(m.v)}</span><i></i></div>`).join("")}</div>`;
+}
+
+function checkRows(sheet) {
+  const rows = [];
+  const sig = sheet.sigma || {};
+  const c = sheet.chosen || {};
+  const liq = sheet.liquidation || {};
+  const t = sig.trend_28d;
+  if (t && t.available && t.tested_pair) rows.push([t.aligned ? "ok" : "bad", `Tendencia de 28 días ${t.aligned ? "a favor" : "en contra"}`]);
+  if (sig.available) {
+    const stopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
+    const inside = sig.sl_sigma < 1;
+    let text = `Stop ${inside ? "dentro del" : "fuera del"} vaivén normal: ${esPercent(stopPct)} frente a ±${esPercent(sig.sigma_h, 0)}`;
+    if (sig.touch_24h && sig.touch_24h.sl && Number.isFinite(sig.touch_24h.sl.probability)) {
+      const n = Math.round(sig.touch_24h.sl.probability * 10);
+      text += ` · el precio llega ahí ${n < 1 ? "menos de 1" : n} de cada 10 días`;
+    }
+    rows.push([inside ? "bad" : "ok", text]);
+  }
+  if (Number.isFinite(c.risk_fraction)) {
+    const r = c.risk_fraction;
+    rows.push([r > 0.02 ? "bad" : "ok", `Riesgo ${esPercent(r)} del capital${r > 0.02 ? " (habitual 1–2 %)" : ""}`]);
+  }
+  if (Number(c.leverage) > 10) rows.push(["bad", `Apalancamiento ×${esNumber(Number(c.leverage), 0)}: el simulador permite hasta ×10`]);
+  if (liq.stop_beyond) rows.push(["bad", `Te liquidan a ${priceText(liq.price)}, antes de tu stop: pierdes el margen entero`]);
+  else if (Number.isFinite(liq.price)) rows.push(["ok", "Liquidación más allá del stop"]);
+  const ev = sheet.events;
+  for (const item of (ev && ev.available && ev.items) || []) {
+    rows.push(["warn", `${item.name}: ${madridTime(item.utc_ms)}, dentro del plazo (movimiento ~${esNumber(item.move_ratio, 1)}× el normal)`]);
+  }
+  const p = sheet.portfolio;
+  if (p && p.available && p.n_eff) {
+    rows.push(["warn", `Tienes ${p.same_side} posiciones ${sideName(p.side)} que se mueven juntas: si saltan todos los stops pierdes ${esUsdt(p.total_loss)} (${esPercent(p.total_share)})`]);
+  }
+  const icon = { ok: "✓", bad: "✗", warn: "!" };
+  return `<ul class="sheet-checks">${rows.map(([k, text]) => `<li class="${k}"><b>${icon[k]}</b>${escapeHtml(text)}</li>`).join("")}</ul>`;
+}
+
+function actionRows(sheet) {
+  const c = sheet.chosen || {};
+  const s = sheet.suggested || {};
+  const out = [];
+  const lev = Math.min(Math.max(Number(c.leverage) || 1, 1), 10);
+  if (Number.isFinite(s.notional) && Number.isFinite(c.risk_fraction) && Math.abs(c.risk_fraction - 0.01) > 0.002) {
+    const margin = s.notional / lev;
+    out.push(`<div class="sheet-action"><span>Riesgo al 1 %: margen <b>${esNumber(margin, 0)} USDT</b> × ${esNumber(lev, 0)}</span>
+      <button type="button" data-sheet-margin="${margin.toFixed(2)}" data-sheet-leverage="${lev}">Aplicar</button></div>`);
+  }
+  const t = (sheet.sigma || {}).trend_28d;
+  const refs = (t && t.reference) || [];
+  const wide = refs.find((r) => r.tested);
+  if (wide && t.tested_pair) {
+    const close = new Date(Date.now() + wide.horizon_hours * 3600 * 1000).toLocaleDateString("es-ES", { timeZone: "Europe/Madrid", day: "numeric", month: "numeric" });
+    const same = sheet.side === wide.side && Math.abs(sheet.stop - wide.stop) / wide.stop < 0.01;
+    if (!same) {
+      const days = horizonDays(wide.horizon_hours);
+      const res = wide.results || [];
+      const won = res.filter((p) => p[wide.side] > 0).length;
+      const [tpN, slN, timeN, total] = wide.exits || [];
+      const byTime = total ? Math.round((100 * timeN) / total) : null;
+      const pros = [
+        "A favor de la tendencia de 28 días",
+        "Stop fuera del vaivén normal (1,5 veces el movimiento típico): no salta por ruido",
+        "Arriesga solo el 1 % del capital: aguanta rachas malas",
+      ];
+      out.push(`<div class="sheet-action"><span>Plan probado: <b>${sideName(wide.side)}</b> · stop ${priceText(wide.stop)} · objetivo ${priceText(wide.take)} · ${esNumber(wide.margin, 0)} USDT × 2 · cerrar el ${close}</span>
+        <button type="button" data-reference-index="${refs.indexOf(wide)}">Usar</button></div>
+        <ul class="sheet-pros">${pros.map((p) => `<li>✓ ${escapeHtml(p)}</li>`).join("")}
+          <li class="res">En las pruebas (${sideName(wide.side)}, por cada 1.000 USDT): ${res.map((p) => `${signedUsdt(p[wide.side])} (${p.period})`).join(" · ")}. Ganó en ${won} de ${res.length} periodos.</li>
+          ${byTime != null ? `<li class="res">Ojo: ${byTime} de cada 100 se cerraron a los ${days} días sin tocar stop ni objetivo; la ganancia viene sobre todo de ese cierre.</li>` : ""}
+        </ul>`);
+    }
+  }
+  return out.length ? `<div class="sheet-actions">${out.join("")}</div>` : "";
+}
+
+// Money block: one compact table, objective vs stop, price move minus each fee (order type, rate) and funding.
+function moneyTable(sheet) {
+  const c = sheet.chosen || {};
+  const u = sheet.per_notional || {};
+  const fees = sheet.fees || {};
+  const n = Number(c.notional);
+  if (!Number.isFinite(n) || !Number.isFinite(u.move_tp)) return "";
+  const pending = sheet.entry_type === "pending";
+  const sg = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${esNumber(Math.abs(v), 2)}`;
+  const fundingKnown = sheet.funding_source === "analysis_latest_rate";
+  const funding = n * (u.funding || 0);
+  const days = sheet.horizon_hours >= 24 ? `${esNumber(sheet.horizon_hours / 24, 0)} días` : `${esNumber(sheet.horizon_hours, 0)} h`;
+  const row = (label, tp, sl, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num good">${tp}</td><td class="num bad">${sl}</td></tr>`;
+  return `<table class="sheet-money">
+    <thead><tr><th></th><th class="num">Si llega al objetivo</th><th class="num">Si salta el stop</th></tr></thead>
+    <tbody>
+      ${row("Movimiento del precio", sg(n * u.move_tp), sg(-n * u.move_sl))}
+      ${row(`Comisión de entrada <small>${pending ? `orden límite ${feeRateText(fees.maker)}` : `a mercado ${feeRateText(fees.taker)}`}</small>`, sg(-n * u.fee_entry), sg(-n * u.fee_entry))}
+      ${row(`Comisión de salida <small>objetivo: límite ${feeRateText(fees.maker)} · stop: a mercado ${feeRateText(fees.taker)}</small>`, sg(-n * u.fee_tp), sg(-n * u.fee_sl))}
+      ${row(fundingKnown ? `Funding <small>estimado si sigue abierta ${days}; ${funding < 0 ? "lo pagas" : "lo cobras"}</small>` : "Funding <small>sin dato, se cuenta 0</small>", sg(funding), sg(funding))}
+      ${row("Total neto (USDT)", sg(c.win_usdt), sg(-c.loss_usdt), "total")}
+    </tbody></table>`;
+}
+
 function renderDecisionSheet(sheet, symbol = "") {
   const box = elements.decisionSheet;
   if (!box) return;
@@ -2935,55 +3078,59 @@ function renderDecisionSheet(sheet, symbol = "") {
     return;
   }
   sheet = { ...sheet, symbol: symbol || (elements.symbol && elements.symbol.value) || "" };
-  const chosen = sheet.chosen || {};
+  const c = sheet.chosen || {};
   const liq = sheet.liquidation || {};
-  const list = (items) => `<dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
-  const section = (title, block) => (block ? `<span class="label">${escapeHtml(title)}</span>${block.rows.length ? list(block.rows) : ""}${block.note}` : "");
-  const stake = [];
-  let breakdown = "";
-  if (liq.stop_beyond) {
-    stake.push(["Si va en tu contra", `te liquidan a ~${priceText(liq.price)}, antes de tu stop: pierdes el margen entero (${esUsdt(liq.margin_lost)})`]);
-  } else {
-    breakdown = stakeBreakdown(sheet);
-  }
-  const verdict = planVerdict(sheet);
-  const blocking = liq.stop_beyond
-    ? `<p class="decision-sheet-block">Este plan no se puede abrir en el simulador: acerca el stop o baja el apalancamiento.</p>`
-    : "";
-  const warnings = actionableWarnings(sheet);
   const sig = sheet.sigma || {};
-  const days = sig.trend_28d ? horizonDays(sig.horizon_hours) : null;
-  const before = [
-    "Pon el stop como orden en el exchange desde que abres: en real, si no está puesto no te protege, y en caídas bruscas puede ejecutarse peor que tu precio.",
-  ];
-  if (days) before.unshift(`Decide ya cuándo cerrar si no toca ni stop ni objetivo: en las pruebas se cerraba a los ${days} días, y la app no lo hace por ti.`);
-  box.innerHTML = `
-    <span class="label">Ficha del plan · beta</span>
-    ${blocking}
-    <span class="label">Lo que te juegas</span>
-    ${breakdown}
-    ${list(stake)}
-    ${verdict}
-    <small>La dirección y la operación las decides tú.</small>
-    ${trendSection(sheet)}
-    ${stopSection(sheet)}
-    ${warnings.length ? `<span class="label">Avisos</span><ul class="decision-sheet-warnings">${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
-    ${section("Tu historial", historyRows(sheet.history))}
-    ${section("Tu cartera", portfolioRows(sheet.portfolio))}
-    ${section("Eventos en tu plazo", eventRows(sheet.events, sig.horizon_hours))}
-    <span class="label">Antes de abrir</span>
-    <ul class="decision-sheet-warnings">${before.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
-    ${technicalDetails(sheet)}`;
+  const [kind, title, line] = verdictLine(sheet);
+  const tiles = liq.stop_beyond
+    ? `<div class="sheet-tile wide bad"><small>Si va en tu contra</small><strong>−${esNumber(liq.margin_lost, 2)}</strong><small>te liquidan antes del stop: pierdes el margen entero</small></div>`
+    : "";
+  const list = (items) => `<dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+  const section = (heading, block) => (block ? `<span class="label">${escapeHtml(heading)}</span>${block.rows.length ? list(block.rows) : ""}${block.note}` : "");
   const refs = (sig.trend_28d && sig.trend_28d.reference) || [];
-  box.querySelectorAll(".decision-sheet-use-reference").forEach((button) => {
+  box.innerHTML = `
+    <div class="sheet-head"><strong>${escapeHtml(symbolName(sheet.symbol))} · ${sideName(sheet.side)} · ${horizonShort(sig.horizon_hours || sheet.horizon_hours)}</strong>
+      <span>entrada ${priceText(sheet.entry)} · ${esNumber(Number(c.margin), 0)} USDT × ${esNumber(Number(c.leverage), 0)}</span></div>
+    <div class="sheet-verdict ${kind}"><strong>${title}</strong><span>${escapeHtml(line)}</span></div>
+    ${tiles ? `<div class="sheet-tiles">${tiles}</div>` : moneyTable(sheet)}
+    ${priceLadder(sheet)}
+    ${checkRows(sheet)}
+    ${actionRows(sheet)}
+    <details class="sheet-details"><summary>Detalles: tu historial, tu cartera, datos técnicos</summary>
+      ${section("Tu historial", historyRows(sheet.history))}
+      ${section("Tu cartera", portfolioRows(sheet.portfolio))}
+      ${refs.length > 1 ? `<span class="label">Otras versiones del plan probado</span>${refs.filter((r) => !r.tested).map((r) => referencePlanHtml(r, refs.indexOf(r), horizonDays(sig.horizon_hours))).join("")}` : ""}
+      ${technicalDetails(sheet)}
+    </details>`;
+  box.querySelectorAll("[data-reference-index]").forEach((button) => {
     button.addEventListener("click", () => {
       const r = refs[Number(button.dataset.referenceIndex)];
       if (!r) return;
       applyReferencePlan(r);
-      button.textContent = "Cargado en el formulario: pulsa «Analizar operación» para ver su ficha";
+      reanalyzeFromSheet(button);
+    });
+  });
+  box.querySelectorAll("[data-sheet-margin]").forEach((button) => {
+    button.addEventListener("click", () => {
+      for (const [input, value] of [[elements.leverage, button.dataset.sheetLeverage], [elements.margin, button.dataset.sheetMargin]]) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      reanalyzeFromSheet(button);
     });
   });
   box.classList.remove("hidden");
+}
+
+// Load a suggestion into the form and analyse it at once, so the sheet shows the new plan in place.
+function reanalyzeFromSheet(button) {
+  button.textContent = "Analizando…";
+  button.disabled = true;
+  window.setTimeout(() => elements.analyzeButton.click(), 50);
+}
+
+function signedUsdt2(value) {
+  return Number.isFinite(value) ? `${value > 0 ? "+" : value < 0 ? "−" : ""}${esNumber(Math.abs(value), 2)}` : "--";
 }
 
 // Hide everything the lab has not validated: direction probabilities, headline, rules, dashboard.

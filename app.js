@@ -1,6 +1,8 @@
 const elements = {
   symbol: document.querySelector("#symbol"),
   timeHorizon: document.querySelector("#timeHorizon"),
+  autoClose: document.querySelector("#autoClose"),
+  autoCloseHelp: document.querySelector("#autoCloseHelp"),
   entry: document.querySelector("#entry"),
   margin: document.querySelector("#margin"),
   leverage: document.querySelector("#leverage"),
@@ -267,6 +269,7 @@ function setEntryMode(nextMode) {
   if (elements.entry) {
     elements.entry.readOnly = entryMode === "market";
   }
+  syncAutoCloseField();
   if (entryMode === "market") {
     syncMarketEntry();
   } else {
@@ -371,6 +374,7 @@ function readFormDraft() {
     leverage: elements.leverage.value,
     stopLoss: elements.stopLoss.value,
     takeProfit: elements.takeProfit.value,
+    autoClose: elements.autoClose ? elements.autoClose.checked : true,
   };
 }
 
@@ -397,6 +401,8 @@ function applyProposalDraft() {
   elements.leverage.value = draft.leverage || "10";
   elements.stopLoss.value = draft.stopLoss || "";
   elements.takeProfit.value = draft.takeProfit || "";
+  if (elements.autoClose) elements.autoClose.checked = draft.autoClose !== false;
+  syncAutoCloseField();
   syncMarketEntry();
 }
 
@@ -416,18 +422,20 @@ function applyOperationToForm(operation) {
   elements.leverage.value = String(Number(operation.leverage));
   elements.stopLoss.value = priceInputValue(operation.stop_loss);
   elements.takeProfit.value = priceInputValue(operation.take_profit);
+  if (elements.autoClose) elements.autoClose.checked = Boolean(operation.auto_close) || operation.entry_type === "pending";
   setTradeFormLocked(true);
   updateEntryOrderHelp();
 }
 
 function setTradeFormLocked(locked) {
-  for (const control of [elements.symbol, elements.timeHorizon, elements.entryType, elements.triggerCondition, elements.entry, elements.margin, elements.leverage, elements.stopLoss, elements.takeProfit]) {
+  for (const control of [elements.symbol, elements.timeHorizon, elements.autoClose, elements.entryType, elements.triggerCondition, elements.entry, elements.margin, elements.leverage, elements.stopLoss, elements.takeProfit]) {
     if (!control) continue;
     control.disabled = locked;
   }
   elements.longButton.disabled = locked;
   elements.shortButton.disabled = locked;
   elements.analyzeButton.disabled = locked;
+  syncAutoCloseField();
   elements.startSimulationButton.disabled = locked || activeOperations.filter((operation) => (operation.mode || "training") === operationMode).length >= 2;
 }
 
@@ -542,7 +550,34 @@ function getCreateOperationPayload() {
     ...getTradePayload(),
     recommendation_id: lastAnalysis ? lastAnalysis.recommendation_id : null,
     mode: operationMode,
+    auto_close: entryMode === "pending" || Boolean(elements.autoClose?.checked),
   };
+}
+
+const AUTO_CLOSE_HOURS = { intraday_short: 4, intraday_wide: 24, short_swing: 168, swing_14d: 336 };
+
+// End of the horizon for an operation that closes itself (limit orders always do, by contract).
+function autoCloseAt(operation) {
+  if (!operation || !(operation.auto_close || operation.entry_type === "pending")) return null;
+  const hours = AUTO_CLOSE_HOURS[operation.time_horizon];
+  const start = Date.parse(operation.triggered_at || operation.started_at || "");
+  return hours && Number.isFinite(start) ? new Date(start + hours * 3600 * 1000) : null;
+}
+
+function autoCloseText(date) {
+  return date.toLocaleString("es-ES", { timeZone: "Europe/Madrid", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function syncAutoCloseField() {
+  if (!elements.autoClose) return;
+  const pending = entryMode === "pending";
+  if (pending) elements.autoClose.checked = true;
+  elements.autoClose.disabled = pending || elements.symbol.disabled;
+  if (elements.autoCloseHelp) {
+    elements.autoCloseHelp.textContent = pending
+      ? "Las órdenes pendientes siempre se cierran al terminar el plazo desde que se activan."
+      : "Se cierra a mercado al acabar el marco temporal si no ha tocado TP ni SL. Puedes cerrarla tú antes.";
+  }
 }
 
 function isSameTradePayload(current, analyzed) {
@@ -1101,6 +1136,8 @@ function prepareNewOperationForm() {
   elements.margin.value = "200";
   elements.leverage.value = "10";
   elements.timeHorizon.value = "";
+  if (elements.autoClose) elements.autoClose.checked = true;
+  syncAutoCloseField();
   syncMarketEntry();
   elements.stopLoss.value = "";
   elements.takeProfit.value = "";
@@ -1477,6 +1514,9 @@ function getOperationStateLabel(operation, result) {
   if (operation.close_reason === "take_profit") {
     return `TAKE PROFIT #${operation.id}`;
   }
+  if (operation.close_reason === "outcome_expired") {
+    return `CIERRE POR PLAZO #${operation.id}`;
+  }
   if (operation.observation_status === "OBSERVING") {
     return `OBSERVACION #${operation.id}`;
   }
@@ -1491,7 +1531,9 @@ function getOperationVisualStatus(operation) {
     return { label: "PROPUESTA", headline: "Operacion propuesta pendiente de iniciar", htmlHeadline: "Operacion propuesta pendiente de iniciar", className: "state-proposal", result: "Sin abrir" };
   }
   if (operation.status === "OPEN") {
-    return { label: `ABIERTA #${operation.id}`, headline: `Operacion #${operation.id} abierta en seguimiento`, htmlHeadline: `Operacion #${operation.id} abierta en seguimiento`, className: "state-open", result: "Operacion en curso" };
+    const ends = autoCloseAt(operation);
+    const tail = ends ? ` · cierre automático el ${autoCloseText(ends)}` : "";
+    return { label: `ABIERTA #${operation.id}`, headline: `Operacion #${operation.id} abierta en seguimiento${tail}`, htmlHeadline: `Operacion #${operation.id} abierta en seguimiento${tail}`, className: "state-open", result: `Operacion en curso${tail}` };
   }
   if (operation.status === "PENDING_ENTRY") {
     return { label: `PENDIENTE #${operation.id}`, headline: `Orden pendiente #${operation.id} esperando activacion`, htmlHeadline: `Orden pendiente #${operation.id} esperando activacion`, className: "state-pending", result: "Esperando precio de entrada" };
@@ -1507,6 +1549,11 @@ function getOperationVisualStatus(operation) {
   }
   if (operation.close_reason === "take_profit") {
     return { label: `TAKE PROFIT #${operation.id}`, headline: `Operacion #${operation.id} cerrada con ganancias por alcanzar TAKE PROFIT`, htmlHeadline: `Operacion #${operation.id} cerrada con <span class="keyword-profit">ganancias</span> por alcanzar <span class="keyword-profit">TAKE PROFIT</span>`, className: "state-target", result: "Operacion cerrada con ganancias por take profit" };
+  }
+  if (operation.close_reason === "outcome_expired") {
+    const word = isProfit ? "ganancias" : isLoss ? "perdidas" : "resultado neutro";
+    const cls = isProfit ? "keyword-profit" : isLoss ? "keyword-loss" : "";
+    return { label: `CIERRE POR PLAZO #${operation.id}`, headline: `Operacion #${operation.id} cerrada automaticamente al terminar el plazo con ${word}`, htmlHeadline: `Operacion #${operation.id} cerrada automaticamente al terminar el plazo con <span class="${cls}">${word}</span>`, className: isProfit ? "state-target" : "state-closed", result: "Cierre automatico por plazo, sin tocar TP ni SL" };
   }
   if (operation.close_reason === "take_partial" || (operation.close_reason === "manual" && isProfit)) {
     return { label: `GANANCIA MANUAL #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario en ganancias antes de alcanzar TAKE PROFIT`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario en <span class="keyword-profit">ganancias</span> antes de alcanzar <span class="keyword-profit">TAKE PROFIT</span>`, className: "state-target", result: "Toma de ganancias manual pendiente de comparar con el plan" };
@@ -2679,7 +2726,7 @@ function referencePlanHtml(r, index, days) {
     ["Lado", `${sideName(r.side)} (a favor de la tendencia)`],
     ["Stop", `${priceText(r.stop)}`],
     ["Objetivo", `${priceText(r.take)}`],
-    ["Cierre", `a los ${days} días si no ha tocado ninguno (lo cierras tú: la app no cierra por tiempo)`],
+    ["Cierre", `a los ${days} días si no ha tocado ninguno (con «Cerrar automáticamente al terminar el plazo» la app la cierra sola)`],
     ["Tamaño", `margen de ~${esNumber(r.margin, 0)} USDT a ×2: si salta el stop pierdes ~${esNumber(r.loss_usdt, 0)} USDT (el 1 % de tu capital); si llega al objetivo ganas ~${esNumber(r.win_usdt, 0)} USDT`],
   ];
   if (total) {
@@ -4985,7 +5032,11 @@ function contestOperationOutcome(operation) {
     ? "TAKE PROFIT"
     : operation.close_reason === "stop_loss"
       ? "STOP LOSS"
-      : "Cierre manual";
+      : operation.close_reason === "outcome_expired"
+        ? "Cierre por plazo"
+        : operation.close_reason === "pending_entry_expired"
+          ? "Orden no activada"
+          : "Cierre manual";
   return `${reason}${Number.isFinite(pnl) ? ` · ${money(pnl)}` : ""}`;
 }
 

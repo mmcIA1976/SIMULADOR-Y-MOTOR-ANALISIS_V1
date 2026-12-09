@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Simulador Trading BTC</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261209-ficha-v9">
+    <link rel="stylesheet" href="/static/styles.css?v=20261209-ficha-v10">
   </head>
   <body>
     <main class="app-shell">
@@ -391,6 +391,11 @@
             <small class="field-help">El motor cambia pesos, riesgos y confirmaciones segun el tiempo previsto.</small>
           </label>
 
+          <label class="auto-close-field">
+            <span class="auto-close-check"><input type="checkbox" id="autoClose" checked> Cerrar automáticamente al terminar el plazo</span>
+            <small class="field-help" id="autoCloseHelp">Se cierra a mercado al acabar el marco temporal si no ha tocado TP ni SL. Puedes cerrarla tú antes.</small>
+          </label>
+
           <div class="segmented" aria-label="Direccion">
             <button class="active" id="longButton" type="button">Long</button>
             <button id="shortButton" type="button">Short</button>
@@ -534,6 +539,6 @@
       </div>
     </div>
 
-    <script src="/static/app.js?v=20261209-ficha-v9"></script>
+    <script src="/static/app.js?v=20261209-ficha-v10"></script>
   </body>
 </html>

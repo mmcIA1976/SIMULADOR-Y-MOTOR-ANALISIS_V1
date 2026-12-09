@@ -153,7 +153,7 @@ ACTIVE_OPERATION_COLUMNS = """
     close_price, close_reason, final_pnl, observation_until,
     observation_status, mode, contest_season_id, entry_type,
     requested_entry, trigger_condition, entry_order_type, triggered_at,
-    trigger_price
+    trigger_price, auto_close
 """
 OPERATION_LIST_COLUMNS = """
     id, user_id, symbol, side, entry, margin, leverage, time_horizon,
@@ -163,7 +163,8 @@ OPERATION_LIST_COLUMNS = """
     observation_result, observation_result_at, observation_summary,
     learning_outcome, learning_summary, exit_evidence_json, mode,
     contest_season_id, entry_type, requested_entry, trigger_condition,
-    entry_order_type, triggered_at, trigger_price, activation_evidence_json
+    entry_order_type, triggered_at, trigger_price, activation_evidence_json,
+    auto_close
 """
 RECOMMENDATION_SUMMARY_COLUMNS = """
     id, operation_id, analysis_type, symbol, side, time_horizon,
@@ -249,6 +250,8 @@ class TradePayload(BaseModel):
 class CreateOperationPayload(TradePayload):
     recommendation_id: int | None = None
     mode: str = Field(default="training", max_length=20)
+    # Close at market when the horizon ends. Default off keeps API clients (bots) unchanged.
+    auto_close: bool = False
 
 
 class CloseOperationPayload(BaseModel):
@@ -1702,6 +1705,17 @@ def expire_due_pending_limit_operations(
     return expired
 
 
+def auto_close_expires_at(operation: dict) -> datetime | None:
+    """End of the chosen horizon for a market operation opened with auto_close; None otherwise."""
+    if not operation.get("auto_close"):
+        return None
+    hours = DECISION_SHEET_HOURS.get(str(operation.get("time_horizon") or ""))
+    started = operation.get("triggered_at") or operation.get("started_at")
+    if not hours or not started:
+        return None
+    return parse_limit_utc(started) + timedelta(hours=hours)
+
+
 def close_triggered_open_operations(
     db,
     symbol: str,
@@ -1735,7 +1749,7 @@ def close_triggered_open_operations(
                 operation.get("triggered_at") or operation.get("started_at"),
             )
             if limit_context is not None
-            else None
+            else auto_close_expires_at(operation)
         )
         now = datetime.now(timezone.utc)
         operation_market_klines = market_klines
@@ -1835,7 +1849,11 @@ def close_triggered_open_operations(
                 close_price,
                 reason,
                 pnl,
-                f"Cierre automatico por cruce detectado en vela {trigger_time}.",
+                (
+                    f"Cierre automatico al terminar el plazo ({trigger_time})."
+                    if reason == "outcome_expired"
+                    else f"Cierre automatico por cruce detectado en vela {trigger_time}."
+                ),
                 json.dumps(exit_evidence, ensure_ascii=True),
                 *cost_columns(costs),
                 operation["id"],
@@ -6894,9 +6912,10 @@ def create_operation(payload: CreateOperationPayload, session_token: str | None 
             """
             INSERT INTO operations (
                 user_id, symbol, side, time_horizon, entry, margin, leverage, stop_loss, take_profit,
-                status, started_at, mode, contest_season_id, entry_type, requested_entry, trigger_condition, entry_order_type
+                status, started_at, mode, contest_season_id, entry_type, requested_entry, trigger_condition, entry_order_type,
+                auto_close
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user["id"],
@@ -6916,6 +6935,7 @@ def create_operation(payload: CreateOperationPayload, session_token: str | None 
                 requested_entry,
                 trigger_condition,
                 entry_order_type(side, trigger_condition),
+                1 if (payload.auto_close or entry_type == "pending") else 0,
             ),
         )
         operation_id = int(cursor.lastrowid)

@@ -27,6 +27,7 @@ _PG_POOL: ConnectionPool | None = None
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_REQUIRED_OPERATION_COLUMNS = (
     "gross_pnl", "fee_pnl", "funding_pnl", "cost_model_version", "cost_details_json",
+    "auto_close",
 )
 RUNTIME_SCHEMA_TABLES = (
     "users",
@@ -966,6 +967,8 @@ def init_db() -> None:
         ensure_column(db, "operations", "funding_pnl", "DOUBLE PRECISION")
         ensure_column(db, "operations", "cost_model_version", "TEXT")
         ensure_column(db, "operations", "cost_details_json", "TEXT")
+        # 1 = close at market when the chosen horizon ends (limit orders always expire by contract).
+        ensure_column(db, "operations", "auto_close", "INTEGER")
         ensure_column(db, "operations", "time_horizon", "TEXT NOT NULL DEFAULT 'intraday_short'")
         ensure_column(db, "operations", "mode", "TEXT NOT NULL DEFAULT 'training'")
         ensure_column(db, "operations", "contest_season_id", "BIGINT")

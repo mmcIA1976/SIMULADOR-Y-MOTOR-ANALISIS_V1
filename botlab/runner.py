@@ -53,7 +53,7 @@ def run(database_url, now_ms=None, fetch_candles=binance.fetch_closed_candles, f
         fetch_hourly=binance.fetch_hourly_closes):
     now_ms = now_ms or binance.now_ms()
     started = datetime.now(timezone.utc)
-    with psycopg.connect(database_url, row_factory=dict_row) as db:
+    with psycopg.connect(database_url, row_factory=dict_row, prepare_threshold=None) as db:
         if not db.execute("SELECT pg_try_advisory_xact_lock(%s) AS ok", (store.LOCK_KEY,)).fetchone()['ok']:
             return dict(status='busy')
         missing = store.missing_tables(db)
@@ -102,7 +102,7 @@ def main():
     except Exception as exc:
         traceback.print_exc()
         try:
-            with psycopg.connect(url, row_factory=dict_row) as conn:
+            with psycopg.connect(url, row_factory=dict_row, prepare_threshold=None) as conn:
                 store.record_run(conn, datetime.now(timezone.utc), 'error', None, dict(error=repr(exc)[:2000]))
                 conn.commit()
         except Exception:

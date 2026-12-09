@@ -3014,8 +3014,17 @@ function actionRows(sheet) {
   const lev = Math.min(Math.max(Number(c.leverage) || 1, 1), 10);
   if (Number.isFinite(s.notional) && Number.isFinite(c.risk_fraction) && Math.abs(c.risk_fraction - 0.01) > 0.002) {
     const margin = s.notional / lev;
+    const r = c.risk_fraction;
+    const capital = Number(c.loss_usdt) / r;
+    const streak = (f) => esNumber(100 * (1 - Math.pow(1 - f, 10)), 0);
+    const loss1 = Number.isFinite(capital) ? ` (${esNumber(capital * 0.01, 2)} USDT)` : "";
     out.push(`<div class="sheet-action"><span>Riesgo al 1 %: margen <b>${esNumber(margin, 0)} USDT</b> × ${esNumber(lev, 0)}</span>
-      <button type="button" data-sheet-margin="${margin.toFixed(2)}" data-sheet-leverage="${lev}">Aplicar</button></div>`);
+      <button type="button" data-sheet-margin="${margin.toFixed(2)}" data-sheet-leverage="${lev}">Aplicar</button></div>
+      <ul class="sheet-pros">
+        <li class="res">Ahora, si salta el stop pierdes ${esNumber(c.loss_usdt, 2)} USDT, el ${esNumber(100 * r, 1)} % de tu capital. Con este margen perderías el 1 %${loss1}.</li>
+        <li>✓ Mismo stop, mismo objetivo y mismo apalancamiento: solo cambia el tamaño.</li>
+        <li class="res">10 stops seguidos se llevarían el ${streak(r)} % del capital con tu tamaño y el ${streak(0.01)} % al 1 %.</li>
+      </ul>`);
   }
   const t = (sheet.sigma || {}).trend_28d;
   const refs = (t && t.reference) || [];
@@ -3041,6 +3050,9 @@ function actionRows(sheet) {
           ${byTime != null ? `<li class="res">Ojo: ${byTime} de cada 100 se cerraron a los ${days} días sin tocar stop ni objetivo; la ganancia viene sobre todo de ese cierre.</li>` : ""}
         </ul>`);
     }
+  }
+  if (!wide && Number(sheet.horizon_hours) < 168) {
+    out.push(`<div class="sheet-action"><span>A ${horizonShort(sheet.horizon_hours)} no hay plan probado; los planes probados son a 1 y 2 semanas.</span></div>`);
   }
   return out.length ? `<div class="sheet-actions">${out.join("")}</div>` : "";
 }

@@ -3017,12 +3017,21 @@ function priceLadder(sheet) {
   const lo = Math.min(...values), hi = Math.max(...values);
   const pad = (hi - lo) * 0.06 || e * 0.01;
   const x = (v) => (100 * (v - (lo - pad))) / (hi - lo + 2 * pad);
+  // Labels that would overlap go to the other side of the axis (above / below), closest-first.
+  const MIN_GAP = 17; // % of the ladder width a two-line label needs
+  const lastX = [-Infinity, -Infinity];
+  for (const m of [...marks].sort((a, b) => x(a.v) - x(b.v))) {
+    const px = x(m.v);
+    m.level = px - lastX[0] >= MIN_GAP ? 0 : px - lastX[1] >= MIN_GAP ? 1 : (lastX[0] <= lastX[1] ? 0 : 1);
+    lastX[m.level] = px;
+  }
+  const below = marks.some((m) => m.level === 1);
   const bandHtml = band
     ? `<div class="ladder-band" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%"></div>
        <div class="ladder-band-label" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%">vaivén normal en ${horizonShort(sig.horizon_hours)} (±${esPercent(sig.sigma_h, 0)})</div>`
     : "";
-  return `<div class="ladder">${bandHtml}<div class="ladder-axis"></div>${marks.map((m) => `
-    <div class="ladder-mark ${m.cls}" style="left:${x(m.v)}%"><span>${m.label}<br>${priceText(m.v)}</span><i></i></div>`).join("")}</div>`;
+  return `<div class="ladder${below ? " two-sided" : ""}">${bandHtml}<div class="ladder-axis"></div>${marks.map((m) => `
+    <div class="ladder-mark ${m.cls}${m.level ? " below" : ""}" style="left:${x(m.v)}%"><span>${m.label}<br>${priceText(m.v)}</span><i></i></div>`).join("")}</div>`;
 }
 
 function checkRows(sheet) {

@@ -4347,6 +4347,10 @@ select.field-error {
 .ladder-mark.tp { color: #1d7a45; }
 .ladder-mark.entry { color: #222; }
 .ladder-mark.liq { color: #667; }
+.ladder.two-sided { height: 112px; }
+.ladder-mark.below { top: 37px; display: flex; flex-direction: column-reverse; }
+.ladder-mark.below i { margin: 0 auto 3px; }
+.ladder.two-sided .ladder-band-label { top: 92px; }
 .sheet-checks { list-style: none; margin: 0; padding: 8px 0 0; border-top: 1px solid rgba(60, 120, 200, 0.15); display: grid; gap: 4px; }
 .sheet-checks li { display: flex; gap: 8px; align-items: baseline; }
 .sheet-checks b { width: 1.1em; text-align: center; }

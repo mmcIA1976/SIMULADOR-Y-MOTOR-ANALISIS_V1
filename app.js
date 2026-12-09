@@ -3148,7 +3148,10 @@ function signedUsdt2(value) {
 // Hide everything the lab has not validated: direction probabilities, headline, rules, dashboard.
 function applyCleanAnalysisView(analysis) {
   if (!CLEAN_ANALYSIS_VIEW) return;
-  for (const selector of ["#analysisResult .prob-grid", "#analysisResult .reasons-box", "#analysisResult .analysis-summary-main"]) {
+  // TP / SL / no-touch probabilities come from the old engine: never shown, analysed or not.
+  const probGrid = document.querySelector("#analysisResult .prob-grid");
+  if (probGrid) probGrid.style.display = "none";
+  for (const selector of ["#analysisResult .reasons-box", "#analysisResult .analysis-summary-main"]) {
     const node = document.querySelector(selector);
     if (node) node.style.display = analysis ? "none" : "";
   }

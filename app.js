@@ -374,7 +374,7 @@ function readFormDraft() {
     leverage: elements.leverage.value,
     stopLoss: elements.stopLoss.value,
     takeProfit: elements.takeProfit.value,
-    autoClose: elements.autoClose ? elements.autoClose.checked : true,
+    autoClose: elements.autoClose ? elements.autoClose.value !== "manual" : true,
   };
 }
 
@@ -401,7 +401,7 @@ function applyProposalDraft() {
   elements.leverage.value = draft.leverage || "10";
   elements.stopLoss.value = draft.stopLoss || "";
   elements.takeProfit.value = draft.takeProfit || "";
-  if (elements.autoClose) elements.autoClose.checked = draft.autoClose !== false;
+  if (elements.autoClose) elements.autoClose.value = draft.autoClose === false ? "manual" : "auto";
   syncAutoCloseField();
   syncMarketEntry();
 }
@@ -422,7 +422,7 @@ function applyOperationToForm(operation) {
   elements.leverage.value = String(Number(operation.leverage));
   elements.stopLoss.value = priceInputValue(operation.stop_loss);
   elements.takeProfit.value = priceInputValue(operation.take_profit);
-  if (elements.autoClose) elements.autoClose.checked = Boolean(operation.auto_close) || operation.entry_type === "pending";
+  if (elements.autoClose) elements.autoClose.value = operation.auto_close || operation.entry_type === "pending" ? "auto" : "manual";
   setTradeFormLocked(true);
   updateEntryOrderHelp();
 }
@@ -550,7 +550,7 @@ function getCreateOperationPayload() {
     ...getTradePayload(),
     recommendation_id: lastAnalysis ? lastAnalysis.recommendation_id : null,
     mode: operationMode,
-    auto_close: entryMode === "pending" || Boolean(elements.autoClose?.checked),
+    auto_close: entryMode === "pending" || elements.autoClose?.value !== "manual",
   };
 }
 
@@ -568,15 +568,22 @@ function autoCloseText(date) {
   return date.toLocaleString("es-ES", { timeZone: "Europe/Madrid", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+document.querySelector("#autoClose")?.addEventListener("change", () => syncAutoCloseField());
+
 function syncAutoCloseField() {
   if (!elements.autoClose) return;
   const pending = entryMode === "pending";
-  if (pending) elements.autoClose.checked = true;
-  elements.autoClose.disabled = pending || elements.symbol.disabled;
+  const locked = elements.symbol.disabled;
+  if (pending && !locked) elements.autoClose.value = "auto";
+  elements.autoClose.disabled = pending || locked;
   if (elements.autoCloseHelp) {
-    elements.autoCloseHelp.textContent = pending
-      ? "Las órdenes pendientes siempre se cierran al terminar el plazo desde que se activan."
-      : "Se cierra a mercado al acabar el marco temporal si no ha tocado TP ni SL. Puedes cerrarla tú antes.";
+    elements.autoCloseHelp.textContent = locked
+      ? "Estás viendo una operación ya creada: el cierre se elige al crearla (pulsa «Nueva operacion»)."
+      : pending
+        ? "Las órdenes pendientes siempre se cierran al terminar el plazo desde que se activan."
+        : elements.autoClose.value === "manual"
+          ? "Sigue abierta hasta que toque TP o SL o la cierres tú, aunque pase el plazo."
+          : "Si al acabar el marco temporal no ha tocado TP ni SL, se cierra a mercado. Puedes cerrarla tú antes.";
   }
 }
 
@@ -1136,7 +1143,7 @@ function prepareNewOperationForm() {
   elements.margin.value = "200";
   elements.leverage.value = "10";
   elements.timeHorizon.value = "";
-  if (elements.autoClose) elements.autoClose.checked = true;
+  if (elements.autoClose) elements.autoClose.value = "auto";
   syncAutoCloseField();
   syncMarketEntry();
   elements.stopLoss.value = "";

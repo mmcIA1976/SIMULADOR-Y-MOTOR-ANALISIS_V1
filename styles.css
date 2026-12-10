@@ -2069,6 +2069,12 @@ button:hover {
 .observation-advisory.is-watch .observation-advisory-topline strong { background: rgba(197, 138, 43, .12); color: #916114; }
 .observation-advisory.is-protect_candidate .observation-advisory-topline strong { background: rgba(50, 123, 186, .10); color: #245f91; }
 .observation-advisory.is-close_candidate .observation-advisory-topline strong { background: rgba(214, 75, 75, .10); color: #a12f36; }
+.observation-advisory.is-hold_math { border-top-color: #1f9d68; }
+.observation-advisory.is-equivalent { border-top-color: #c58a2b; }
+.observation-advisory.is-close_math { border-top-color: #d64b4b; }
+.observation-advisory.is-hold_math .observation-advisory-topline strong { background: rgba(31, 157, 104, .10); color: #137347; }
+.observation-advisory.is-equivalent .observation-advisory-topline strong { background: rgba(197, 138, 43, .12); color: #916114; }
+.observation-advisory.is-close_math .observation-advisory-topline strong { background: rgba(214, 75, 75, .10); color: #a12f36; }
 
 .observation-advisory h4 {
   margin: 16px 0 10px;

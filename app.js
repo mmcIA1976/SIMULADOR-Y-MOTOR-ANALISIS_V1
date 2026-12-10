@@ -62,6 +62,11 @@ const elements = {
   observationMonitorCode: document.querySelector("#observationMonitorCode"),
   observationMonitorEmpty: document.querySelector("#observationMonitorEmpty"),
   observationMonitorDashboard: document.querySelector("#observationMonitorDashboard"),
+  observationKpiEdgeLabel: document.querySelector("#observationKpiEdgeLabel"),
+  observationChartTitle: document.querySelector("#observationChartTitle"),
+  observationChartLegend: document.querySelector("#observationChartLegend"),
+  observationChartNote: document.querySelector("#observationChartNote"),
+  observationRuleLab: document.querySelector("#observationRuleLab"),
   observationKpiCount: document.querySelector("#observationKpiCount"),
   observationKpiCountDetail: document.querySelector("#observationKpiCountDetail"),
   observationKpiPrice: document.querySelector("#observationKpiPrice"),
@@ -4003,7 +4008,7 @@ function observationDuration(totalSeconds) {
 
 function observationProbability(value) {
   const number = Number(value);
-  return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : "—";
+  return Number.isFinite(number) ? `${(number * 100).toFixed(1).replace(".", ",")} %` : "—";
 }
 
 function observationSignedPoints(value) {
@@ -4043,6 +4048,25 @@ function observationPath(points, valueAccessor, xFor, yFor) {
     .join(" ");
 }
 
+function observationFicha(checkpoint) {
+  return checkpoint && checkpoint.ficha && typeof checkpoint.ficha === "object" ? checkpoint.ficha : null;
+}
+
+function observationFichaVerdict(ficha) {
+  const p = Number(ficha?.tp_first_driftless);
+  const need = Number(ficha?.break_even_odds);
+  if (!ficha || !Number.isFinite(p) || !Number.isFinite(need)) return { label: "Sin lectura", className: "is-unreviewed" };
+  if (p - need > 0.03) return { label: "Mantener (mat.)", className: "is-hold" };
+  if (p - need < -0.03) return { label: "Cerrar (mat.)", className: "is-close" };
+  return { label: "Equivalentes", className: "is-watch" };
+}
+
+function observationSigmaText(ficha) {
+  const sigma = ficha?.sigma;
+  if (!sigma?.available) return sigma?.reason === "horizon_finished" ? "Plazo acabado" : "—";
+  return `${esNumber(sigma.sl_sigma, 1)} σ / ${esNumber(sigma.tp_sigma, 1)} σ`;
+}
+
 function renderObservationEvolution(checkpoints) {
   if (!elements.observationEvolutionChart) return;
   const points = Array.isArray(checkpoints) ? checkpoints : [];
@@ -4062,8 +4086,11 @@ function renderObservationEvolution(checkpoints) {
   const pnlMax = pnlValues.length ? Math.max(...pnlValues) : 0;
   const pnlSpan = Math.max(pnlMax - pnlMin, Math.max(Math.abs(pnlMin), Math.abs(pnlMax)) * 0.2, 1);
   const yPnl = (value) => pad.top + (1 - ((value - pnlMin) / pnlSpan)) * innerHeight;
-  const tpPath = observationPath(points, (item) => item.tp_probability, xFor, yPercent);
-  const slPath = observationPath(points, (item) => item.sl_probability, xFor, yPercent);
+  const fichaMode = points.some((item) => observationFicha(item));
+  const upperAccessor = fichaMode ? (item) => observationFicha(item)?.tp_first_driftless : (item) => item.tp_probability;
+  const lowerAccessor = fichaMode ? (item) => observationFicha(item)?.break_even_odds : (item) => item.sl_probability;
+  const tpPath = observationPath(points, upperAccessor, xFor, yPercent);
+  const slPath = observationPath(points, lowerAccessor, xFor, yPercent);
   const pnlPath = observationPath(points, (item) => item.unrealized_pnl, xFor, yPnl);
   const grid = [0, 0.25, 0.5, 0.75, 1].map((value) => {
     const y = yPercent(value);
@@ -4072,7 +4099,9 @@ function renderObservationEvolution(checkpoints) {
   const markers = points.map((point, index) => {
     const x = xFor(index);
     const candidate = point.stored_decision_candidate;
-    return `<circle cx="${x}" cy="${yPercent(Number(point.tp_probability) || 0)}" r="${candidate ? 5.5 : 3.5}" class="obs-point is-tp${candidate ? " is-candidate" : ""}"><title>${escapeHtml(point.checkpoint_code)} · TP ${observationProbability(point.tp_probability)}</title></circle>`;
+    const upper = upperAccessor(point);
+    const tipLabel = fichaMode ? "Objetivo antes" : "TP";
+    return `<circle cx="${x}" cy="${yPercent(Number(upper) || 0)}" r="${candidate ? 5.5 : 3.5}" class="obs-point is-tp${candidate ? " is-candidate" : ""}"><title>${escapeHtml(point.checkpoint_code)} · ${tipLabel} ${observationProbability(upper)}</title></circle>`;
   }).join("");
   const first = points[0];
   const last = points[points.length - 1];
@@ -4104,6 +4133,9 @@ function selectedObservationCheckpoint(monitor) {
 
 function renderObservationRules(monitor) {
   const checkpoints = monitor?.checkpoints || [];
+  if (elements.observationRuleLab) {
+    elements.observationRuleLab.hidden = !checkpoints.some((item) => (item.rule_signals || []).length);
+  }
   const selected = selectedObservationCheckpoint(monitor);
   if (!selected) {
     elements.observationCheckpointSelect.innerHTML = "";
@@ -4176,6 +4208,20 @@ function renderObservationTimeline(monitor) {
   }
   elements.observationTimelineRange.textContent = `${checkpoints[0].checkpoint_code} → ${checkpoints[checkpoints.length - 1].checkpoint_code}`;
   elements.observationTimeline.innerHTML = [...checkpoints].reverse().map((checkpoint) => {
+    const ficha = observationFicha(checkpoint);
+    if (ficha) {
+      const verdict = observationFichaVerdict(ficha);
+      return `
+      <button type="button" class="observation-timeline-item ${verdict.className}" data-checkpoint-number="${checkpoint.checkpoint_number}">
+        <span class="observation-timeline-dot" aria-hidden="true"></span>
+        <span class="observation-timeline-identity"><strong>${escapeHtml(checkpoint.checkpoint_code)}</strong><small>${escapeHtml(observationLocalTime(checkpoint.observed_at, true))}</small></span>
+        <span><small>Precio</small><strong>${escapeHtml(priceText(Number(checkpoint.market_price)))}</strong></span>
+        <span><small>Neto si cierras</small><strong class="${Number(ficha.net_now) >= 0 ? "positive" : "negative"}">${escapeHtml(money(Number(ficha.net_now)))}</strong></span>
+        <span><small>Objetivo antes / compensa</small><strong>${observationProbability(ficha.tp_first_driftless)} / ${observationProbability(ficha.break_even_odds)}</strong></span>
+        <span><small>Stop / objetivo</small><strong>${escapeHtml(observationSigmaText(ficha))}</strong></span>
+        <span class="observation-timeline-decision">${verdict.label}</span>
+      </button>`;
+    }
     const decision = observationDecisionMeta(checkpoint);
     const edge = Number(checkpoint.tp_probability) - Number(checkpoint.sl_probability);
     return `
@@ -4235,15 +4281,37 @@ function renderObservationMonitor(operation) {
   const advisory = monitor?.advisory || { level: "waiting", label: "Esperando controles", headline: "Aún no hay evidencia suficiente.", reasons: [] };
   const storedCount = Number(session.stored_checkpoints ?? session.stored_checkpoint_count ?? checkpoints.length);
   elements.observationKpiCount.textContent = String(storedCount);
-  elements.observationKpiCountDetail.textContent = `${Number(session.exact_cases || 0)} exactos · ${Number(session.decision_candidates || 0)} candidatos`;
+  const latestFicha = observationFicha(latest);
+  const fichaMode = Boolean(latestFicha) || !checkpoints.length;
+  elements.observationKpiCountDetail.textContent = fichaMode
+    ? "Con la ficha v2: datos del momento, sin predicción"
+    : `${Number(session.exact_cases || 0)} exactos · ${Number(session.decision_candidates || 0)} candidatos`;
   elements.observationKpiPrice.textContent = latest ? priceText(Number(latest.market_price)) : "—";
-  elements.observationKpiPnl.textContent = latest ? `P&L ${money(Number(latest.unrealized_pnl))}` : "Esperando control";
-  const currentEdge = latest ? Number(latest.tp_probability) - Number(latest.sl_probability) : null;
-  elements.observationKpiEdge.textContent = observationSignedPoints(currentEdge);
-  elements.observationKpiEdge.className = Number(currentEdge) >= 0 ? "positive" : "negative";
-  elements.observationKpiEdgeDelta.textContent = Number.isFinite(Number(advisory.edge_change))
-    ? `${observationSignedPoints(advisory.edge_change)} desde el primer control`
-    : "Sin evolución todavía";
+  elements.observationKpiPnl.textContent = !latest ? "Esperando control"
+    : latestFicha ? `Neto si cierras ${money(Number(latestFicha.net_now))}` : `P&L ${money(Number(latest.unrealized_pnl))}`;
+  if (elements.observationKpiEdgeLabel) elements.observationKpiEdgeLabel.textContent = fichaMode ? "Objetivo antes que stop" : "Ventaja TP − SL";
+  if (fichaMode) {
+    const p = Number(latestFicha?.tp_first_driftless);
+    const need = Number(latestFicha?.break_even_odds);
+    elements.observationKpiEdge.textContent = latestFicha ? observationProbability(p) : "—";
+    elements.observationKpiEdge.className = Number.isFinite(p) && Number.isFinite(need) ? (p >= need ? "positive" : "negative") : "";
+    elements.observationKpiEdgeDelta.textContent = Number.isFinite(need)
+      ? `Sin tendencia · compensa mantener desde ${observationProbability(need)}`
+      : "Esperando control";
+  } else {
+    const currentEdge = latest ? Number(latest.tp_probability) - Number(latest.sl_probability) : null;
+    elements.observationKpiEdge.textContent = observationSignedPoints(currentEdge);
+    elements.observationKpiEdge.className = Number(currentEdge) >= 0 ? "positive" : "negative";
+    elements.observationKpiEdgeDelta.textContent = Number.isFinite(Number(advisory.edge_change))
+      ? `${observationSignedPoints(advisory.edge_change)} desde el primer control`
+      : "Sin evolución todavía";
+  }
+  if (elements.observationChartTitle) {
+    elements.observationChartTitle.textContent = fichaMode ? "Objetivo antes que stop y neto si cierras" : "Probabilidades y resultado flotante (motor anterior)";
+    elements.observationChartLegend.innerHTML = fichaMode
+      ? '<span class="is-tp">Objetivo antes</span><span class="is-sl">Compensa desde</span><span class="is-pnl">Neto</span>'
+      : '<span class="is-tp">TP</span><span class="is-sl">SL</span><span class="is-pnl">P&amp;L</span>';
+  }
   elements.observationKpiRemaining.textContent = latest ? observationDuration(latest.remaining_seconds) : "—";
   elements.observationKpiNext.textContent = session.status === "active"
     ? `Próximo: ${observationLocalTime(session.next_checkpoint_due_at)}`
@@ -4341,7 +4409,7 @@ function observationSessionText(operation, session) {
     const nextDue = session.next_checkpoint_due_at
       ? new Date(session.next_checkpoint_due_at).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })
       : "en breve";
-    return `${session.session_code}: activa cada ${interval} min, ${stored} controles exactos. Proximo control ${nextDue}.`;
+    return `${session.session_code}: activa cada ${interval} min, ${stored} controles. Próximo control ${nextDue}.`;
   }
   if (session.status === "paused") {
     return `${session.session_code}: en pausa tras ${stored} controles exactos. Puedes reanudarla sin perder la numeración.`;

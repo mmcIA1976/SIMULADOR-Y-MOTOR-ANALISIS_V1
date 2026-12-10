@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Simulador Trading BTC</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261209-ficha-v12">
+    <link rel="stylesheet" href="/static/styles.css?v=20261210-ficha-v13">
   </head>
   <body>
     <main class="app-shell">
@@ -224,7 +224,7 @@
               <div class="observation-monitor-heading">
                 <span class="observation-monitor-kicker">Laboratorio de seguimiento</span>
                 <h3 id="observationMonitorTitle">Monitor de observación</h3>
-                <p>Lectura cronológica de la operación, sus reglas y los posibles puntos de decisión. Nunca cierra ni modifica la operación automáticamente.</p>
+                <p>Cada control apunta cuánto te llevarías cerrando ya (neto, con comisiones y funding), qué darían el objetivo y el stop, y lo lejos que están para el tiempo que queda. Sirve para estudiar tus cierres; nunca cierra ni modifica la operación.</p>
               </div>
               <div class="observation-monitor-state">
                 <span id="observationStateBadge" class="observation-state-badge is-idle">Sin activar</span>
@@ -279,7 +279,7 @@
                   <small id="observationKpiPnl">P&amp;L —</small>
                 </article>
                 <article>
-                  <span>Ventaja TP − SL</span>
+                  <span id="observationKpiEdgeLabel">Objetivo antes que stop</span>
                   <strong id="observationKpiEdge">—</strong>
                   <small id="observationKpiEdgeDelta">Sin evolución</small>
                 </article>
@@ -295,14 +295,14 @@
                   <div class="observation-card-heading">
                     <div>
                       <span>Evolución</span>
-                      <strong>Probabilidades y resultado flotante</strong>
+                      <strong id="observationChartTitle">Objetivo antes que stop y neto si cierras</strong>
                     </div>
-                    <div class="observation-mini-legend" aria-label="Leyenda">
-                      <span class="is-tp">TP</span><span class="is-sl">SL</span><span class="is-pnl">P&amp;L</span>
+                    <div id="observationChartLegend" class="observation-mini-legend" aria-label="Leyenda">
+                      <span class="is-tp">Objetivo antes</span><span class="is-sl">Compensa desde</span><span class="is-pnl">Neto</span>
                     </div>
                   </div>
                   <div id="observationEvolutionChart" class="observation-evolution-chart" role="img" aria-label="Evolución de TP, SL y resultado flotante"></div>
-                  <p class="observation-chart-note">TP y SL usan el eje porcentual. El P&amp;L se normaliza sólo para mostrar su tendencia; el valor exacto aparece en cada control.</p>
+                  <p id="observationChartNote" class="observation-chart-note">Las dos probabilidades usan el eje porcentual: si «objetivo antes» va por encima de «compensa desde», mantener tiene ventaja matemática sin tendencia. El neto se escala sólo para ver su forma; el valor exacto está en cada control.</p>
                 </article>
 
                 <article id="observationAdvisory" class="observation-advisory is-waiting">
@@ -314,12 +314,12 @@
                   <ul id="observationAdvisoryReasons"></ul>
                   <div class="observation-advisory-guardrail">
                     <span aria-hidden="true">◇</span>
-                    <p>Es una señal de estudio basada en persistencia y coincidencia de evidencias. No altera el motor probabilístico ni ejecuta un cierre.</p>
+                    <p>Aritmética sobre datos del momento, sin tendencia. No es una regla de cierre validada y no ejecuta ningún cierre.</p>
                   </div>
                 </article>
               </div>
 
-              <section class="observation-rule-lab">
+              <section id="observationRuleLab" class="observation-rule-lab">
                 <div class="observation-card-heading">
                   <div>
                     <span>Radiografía del control</span>
@@ -543,6 +543,6 @@
       </div>
     </div>
 
-    <script src="/static/app.js?v=20261209-ficha-v12"></script>
+    <script src="/static/app.js?v=20261210-ficha-v13"></script>
   </body>
 </html>

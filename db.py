@@ -1431,10 +1431,17 @@ def ensure_market_price_precision(db: DbSession) -> None:
             )
 
 
+# Legacy repair for operations created before the client sent recommendation_id.
+# Only an analysis of the same plan made just before the operation may be linked:
+# an old analysis or one for another horizon would give the operation a wrong
+# evaluation deadline and wrong learning inputs.
+RECOMMENDATION_LINK_MAX_AGE_MINUTES = 30
+
+
 def backfill_recommendation_links(db: DbSession) -> None:
     operations = db.execute(
         """
-        SELECT id, user_id, symbol, side, created_at
+        SELECT id, user_id, symbol, side, time_horizon, created_at
         FROM operations
         WHERE id NOT IN (
             SELECT operation_id FROM recommendations WHERE operation_id IS NOT NULL
@@ -1450,14 +1457,31 @@ def backfill_recommendation_links(db: DbSession) -> None:
               AND side = ?
               AND operation_id IS NULL
               AND analysis_type = 'pre_trade'
+              AND time_horizon = ?
               AND created_at <= ?
+              AND created_at >= ?
             ORDER BY created_at DESC
             LIMIT 1
             """,
-            (operation["user_id"], operation["symbol"], operation["side"], operation["created_at"]),
+            (
+                operation["user_id"],
+                operation["symbol"],
+                operation["side"],
+                operation["time_horizon"],
+                operation["created_at"],
+                _minutes_before(operation["created_at"], RECOMMENDATION_LINK_MAX_AGE_MINUTES),
+            ),
         ).fetchone()
         if recommendation:
             db.execute(
                 "UPDATE recommendations SET operation_id = ? WHERE id = ?",
                 (operation["id"], recommendation["id"]),
             )
+
+
+def _minutes_before(value, minutes: int):
+    from datetime import datetime, timedelta, timezone
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment - timedelta(minutes=int(minutes))

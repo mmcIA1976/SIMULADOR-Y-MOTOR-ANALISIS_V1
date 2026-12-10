@@ -116,6 +116,7 @@ from cost_model import realized_costs, stop_fill_price
 from decision_sheet import HORIZON_HOURS as DECISION_SHEET_HOURS, build as build_decision_sheet
 import ficha_contexto
 import ficha_sigma
+import observation_ficha
 from versioning import (
     APP_SEMVER,
     APP_VERSION,
@@ -6231,8 +6232,6 @@ def start_operation_observation_session(
                 status_code=409,
                 detail="Solo se puede iniciar la observacion sobre una operacion abierta",
             )
-        if str(operation.get("time_horizon")) in FICHA_ONLY_HORIZONS:
-            raise HTTPException(status_code=409, detail="El seguimiento con el motor anterior no está disponible a 14 días")
         session = create_or_get_observation_session(
             db,
             operation=operation,
@@ -6243,8 +6242,8 @@ def start_operation_observation_session(
             status="active",
             evidence_source="application_live_observation",
             summary={
-                "purpose": "unified_predictive_and_exit_learning",
-                "predictive_contract": "same_production_analysis_engine",
+                "purpose": "exit_learning_with_ficha_facts",
+                "predictive_contract": "none_ficha_v2_facts_only",
                 "checkpoint_schedule": "automatic_worker_cadence",
                 "terminal_conditions": [
                     "take_profit",
@@ -6477,8 +6476,6 @@ def record_operation_observation_checkpoint(
                 status_code=409,
                 detail="La operacion debe seguir abierta para registrar un control exacto",
             )
-        if str(operation.get("time_horizon")) in FICHA_ONLY_HORIZONS:
-            raise HTTPException(status_code=409, detail="El seguimiento con el motor anterior no está disponible a 14 días")
         original_expiry = operation_evaluation_expires_at(db, operation)
 
     quote = require_fresh_worker_market_price(str(operation["symbol"]))
@@ -6491,104 +6488,21 @@ def record_operation_observation_checkpoint(
                 "el worker sincronice el cierre"
             ),
         )
-    proposal = TradeProposal(
-        symbol=str(operation["symbol"]).upper(),
-        side=str(operation["side"]).lower(),
-        time_horizon=str(operation["time_horizon"]),
-        entry=market_price,
-        margin=float(operation["margin"]),
-        leverage=float(operation["leverage"]),
-        stop_loss=float(operation["stop_loss"]),
-        take_profit=float(operation["take_profit"]),
-        entry_type="market",
-        trigger_condition=None,
-        entry_order_type=None,
-    )
-    validate_trade_plan(
-        proposal.side,
-        proposal.entry,
-        proposal.stop_loss,
-        proposal.take_profit,
-    )
-    analysis_started_at = time.perf_counter()
+    observed_dt = datetime.now(timezone.utc)
+    remaining_seconds = max(int((original_expiry - observed_dt).total_seconds()), 0)
     try:
-        result = analyze_trade(
-            proposal,
-            context_loader=liquidation_data.get_liquidation_context,
-            context_market_price=market_price,
-            order_book_observation_loader=worker_order_book_observation_snapshot,
-            positioning_observation_loader=market_data.collect_positioning_observation,
+        ficha = observation_ficha.checkpoint_metrics(
+            operation,
+            market_price,
+            now_ms=int(observed_dt.timestamp() * 1000),
+            remaining_seconds=remaining_seconds,
+            funding_loader=_funding_history_loader,
         )
-    except NewEngineAnalysisError as exc:
-        record_failed_analysis_attempt(
-            user_id=session_user_id,
-            proposal=proposal,
-            entry_type="market",
-            started_at=analysis_started_at,
-            outcome="blocked",
-            error_code=str(exc.code or "observation_analysis_blocked"),
-        )
+    except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail=new_engine_error_detail(exc, proposal.symbol),
+            detail="No se pudo calcular el control de observacion; se reintentara",
         ) from exc
-
-    observed_at = str(
-        result.get("snapshot", {}).get("analysis_at")
-        or datetime.now(timezone.utc).isoformat()
-    )
-    remaining_seconds = max(
-        int(
-            (
-                original_expiry
-                - datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
-            ).total_seconds()
-        ),
-        0,
-    )
-    unrealized_pnl = approximate_pnl(operation, market_price)
-    entry_context = {
-        "entry_type": "market",
-        "trigger_condition": None,
-        "entry_order_type": None,
-        "requested_entry": market_price,
-        "activation_rule": "observation_counterfactual_entry_at_current_price",
-    }
-    observation_context = {
-        "contract_version": OBSERVATION_CONTRACT_VERSION,
-        "analysis_origin": OBSERVATION_ANALYSIS_TYPE,
-        "checkpoint_trigger": trigger_source,
-        "source_operation_id": int(operation_id),
-        "source_session_id": int(session["id"]),
-        "opening_recommendation_id": session.get("opening_recommendation_id"),
-        "real_operation_entry": float(operation["entry"]),
-        "real_operation_started_at": operation.get("started_at"),
-        "real_operation_expiry_at": original_expiry.isoformat(),
-        "real_operation_remaining_seconds": remaining_seconds,
-        "real_operation_unrealized_pnl": unrealized_pnl,
-        "predictive_case_contract": (
-            "fresh_entry_same_side_same_tp_sl_full_selected_horizon"
-        ),
-        "exit_learning_contract": "separate_manual_review",
-        "production_effect": "none",
-    }
-    result["analysis_type"] = OBSERVATION_ANALYSIS_TYPE
-    result["entry_order_context"] = entry_context
-    result["observation_context"] = observation_context
-    result.setdefault("snapshot", {})["entry_order_context"] = entry_context
-    result["snapshot"]["observation_context"] = observation_context
-    version_contract = result_version_contract(result, current_version_contract())
-    version_contract["served_engine_family"] = result.get(
-        "engine_family", "tp_sl_competing_risks"
-    )
-    version_contract["served_engine_version"] = result.get(
-        "engine_version", ENGINE_VERSION
-    )
-    result["version_contract"] = version_contract
-    result["snapshot"]["version_contract"] = version_contract
-    result["data_contract"] = build_data_contract(
-        pre_trade_features=result["snapshot"]
-    )
 
     with connect() as db:
         current_operation = _observation_operation(
@@ -6614,135 +6528,27 @@ def record_operation_observation_checkpoint(
                 status_code=409,
                 detail="La sesion de observacion ya no esta activa",
             )
-        cursor = db.execute(
-            """
-            INSERT INTO recommendations (
-                operation_id, user_id, analysis_type, symbol, side,
-                tp_probability, sl_probability, range_probability, risk_level,
-                setup_grade, confidence, training_decision, time_horizon,
-                parameter_advice_json, reasons_json, alerts_json, snapshot_json,
-                analysis_json, engine_version, app_version, scoring_version,
-                learning_schema_version, data_source_version, data_contract_version
-            ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            )
-            """,
-            (
-                None,
-                session_user_id,
-                OBSERVATION_ANALYSIS_TYPE,
-                proposal.symbol,
-                proposal.side,
-                result["tp_probability"],
-                result["sl_probability"],
-                result["range_probability"],
-                result["risk_level"],
-                result["setup_grade"],
-                result["confidence"],
-                result["training_decision"],
-                proposal.time_horizon,
-                json.dumps(result["parameter_advice"]),
-                json.dumps(result["reasons"]),
-                json.dumps(result["alerts"]),
-                json.dumps(
-                    compact_observation_snapshot(result["snapshot"]),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ),
-                json.dumps(compact_observation_analysis_payload(result)),
-                result.get("engine_version", ENGINE_VERSION),
-                APP_VERSION,
-                result.get("scoring_version", SCORING_VERSION),
-                LEARNING_SCHEMA_VERSION,
-                DATA_SOURCE_VERSION,
-                DATA_CONTRACT_VERSION,
-            ),
-        )
-        recommendation_id = int(cursor.lastrowid)
-        prior_rows = db.execute(
-            """
-            SELECT checkpoint.*, NULL AS snapshot_json,
-                   recommendation.engine_version
-            FROM operation_observation_checkpoints AS checkpoint
-            LEFT JOIN recommendations AS recommendation
-              ON recommendation.id = checkpoint.recommendation_id
-            WHERE checkpoint.session_id = ?
-            ORDER BY checkpoint.checkpoint_number DESC
-            LIMIT 8
-            """,
-            (int(current_session["id"]),),
-        ).fetchall()
-        prior_views = [
-            observation_checkpoint_view(dict(row))
-            for row in reversed(prior_rows)
-        ]
-        current_checkpoint_number = int(
-            current_session.get("next_checkpoint_number") or 1
-        )
-        monitor_rule_signals = observation_rule_signals(
-            result.get("snapshot", {})
-        )
-        analysis_horizon_seconds = int(
-            result.get("snapshot", {}).get("evaluation_horizon_seconds")
-            or APP_HORIZON_SECONDS[proposal.time_horizon]
-        )
-        current_view = {
-            "engine_version": result.get("engine_version", ENGINE_VERSION),
-            "checkpoint_code": f"{operation_id}o{current_checkpoint_number}",
-            "tp_probability": float(result["tp_probability"]),
-            "sl_probability": float(result["sl_probability"]),
-            "range_probability": float(result["range_probability"]),
-            "unrealized_pnl": unrealized_pnl,
-            "remaining_seconds": remaining_seconds,
-            "analysis_horizon_seconds": analysis_horizon_seconds,
-            "rule_signals": monitor_rule_signals,
-        }
-        closure_advisory = observation_closure_advisory(
-            [*prior_views, current_view],
-            terminal_pnl={
-                "tp": approximate_pnl(
-                    current_operation,
-                    float(current_operation["take_profit"]),
-                ),
-                "sl": approximate_pnl(
-                    current_operation,
-                    float(current_operation["stop_loss"]),
-                ),
-            },
-        )
-        checkpoint_decision = {
-            "close_candidate": "close",
-            "protect_candidate": "protect",
-            "watch": "watch",
-            "hold": "hold",
-            "waiting": "unreviewed",
-        }.get(str(closure_advisory.get("level")), "unreviewed")
         checkpoint = persist_observation_checkpoint(
             db,
             session_id=int(current_session["id"]),
             operation_id=operation_id,
-            recommendation_id=recommendation_id,
-            observed_at=observed_at,
+            recommendation_id=None,
+            observed_at=observed_dt.isoformat(),
             market_price=market_price,
-            unrealized_pnl=unrealized_pnl,
+            unrealized_pnl=float(ficha["net_now"]),
             remaining_seconds=remaining_seconds,
-            tp_probability=float(result["tp_probability"]),
-            sl_probability=float(result["sl_probability"]),
-            range_probability=float(result["range_probability"]),
-            decision=checkpoint_decision,
-            decision_candidate=(
-                closure_advisory.get("level") in {"close_candidate", "protect_candidate"}
-            ),
-            contract_quality="exact",
+            tp_probability=None,
+            sl_probability=None,
+            range_probability=None,
+            decision="unreviewed",
+            decision_candidate=False,
+            contract_quality=observation_ficha.FICHA_CONTRACT_QUALITY,
             evidence_source="application_live_observation",
             context={
-                "analysis_origin": OBSERVATION_ANALYSIS_TYPE,
+                "analysis_origin": "ficha_v2_observation",
+                "method_version": observation_ficha.FICHA_OBSERVATION_VERSION,
                 "checkpoint_trigger": trigger_source,
-                "opening_recommendation_id": current_session.get(
-                    "opening_recommendation_id"
-                ),
-                "engine_version": result.get("engine_version", ENGINE_VERSION),
-                "scoring_version": result.get("scoring_version", SCORING_VERSION),
+                "unrealized_pnl_meaning": "net_if_closed_now_fees_and_funding",
                 "market_price_source": quote.get("source"),
                 "market_price_captured_at": quote.get("captured_at"),
                 "original_plan": {
@@ -6750,39 +6556,14 @@ def record_operation_observation_checkpoint(
                     "take_profit": float(current_operation["take_profit"]),
                     "stop_loss": float(current_operation["stop_loss"]),
                     "time_horizon": current_operation["time_horizon"],
+                    "expires_at": original_expiry.isoformat(),
                 },
-                "prediction_evaluation": (
-                    "recommendation_counterfactual_evaluations"
-                ),
+                "ficha": ficha,
                 "exit_evaluation": "operation_exit_counterfactuals",
-                "closure_advisory": {
-                    "level": closure_advisory.get("level"),
-                    "label": closure_advisory.get("label"),
-                    "reason_count": len(closure_advisory.get("reasons") or []),
-                    "method": "persistent_multi_signal_observation_only",
-                    "production_effect": "none",
-                },
             },
         )
-        insert_analysis_attempt(
-            db,
-            user_id=session_user_id,
-            proposal=proposal,
-            entry_type="market",
-            outcome="completed",
-            duration_ms=round(
-                (time.perf_counter() - analysis_started_at) * 1000
-            ),
-            engine_version=result.get("engine_version", ENGINE_VERSION),
-            recommendation_id=recommendation_id,
-        )
         report = observation_session_report(db, operation_id)
-    return {
-        "checkpoint": checkpoint,
-        "session": report,
-        "recommendation_id": recommendation_id,
-        **result,
-    }
+    return {"checkpoint": checkpoint, "session": report, "ficha": ficha}
 
 
 @app.post("/api/operations/{operation_id}/observation-checkpoints")

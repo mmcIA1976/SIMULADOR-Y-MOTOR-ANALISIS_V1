@@ -2649,6 +2649,75 @@ function portfolioRows(p) {
   return { rows, note };
 }
 
+const OI_READING_TEXT = {
+  down_oi_down: "baja y se cierran posiciones: empujan la caída stops y liquidaciones de LONG",
+  down_oi_up: "baja y se abren posiciones: entran SHORT nuevos",
+  up_oi_up: "sube y se abren posiciones: entran LONG nuevos",
+  up_oi_down: "sube y se cierran posiciones: empujan la subida cierres de SHORT",
+  oi_flat: "apenas cambia: el movimiento no viene de posiciones nuevas ni de cierres",
+};
+
+function signedPercent(v, digits = 1) {
+  return Number.isFinite(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${esNumber(Math.abs(v) * 100, digits)} %` : "--";
+}
+
+function eventDay(ms) {
+  return new Date(ms).toLocaleString("es-ES", { timeZone: "Europe/Madrid", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+// «Qué está pasando ahora»: market facts at analysis time (ficha_mercado.py + events). Context, not prediction.
+function marketBlock(sheet) {
+  const m = sheet.market || {};
+  const ev = sheet.events || {};
+  const name = symbolName(sheet.symbol || m.symbol);
+  const rows = [];
+  if (Number.isFinite(m.change_24h)) {
+    let text = `${name} ${signedPercent(m.change_24h)}`;
+    if (Number.isFinite(m.market_change_24h)) {
+      const rel = m.relative_24h;
+      const cmp = rel < -0.01 ? "peor que el mercado" : rel > 0.01 ? "mejor que el mercado" : "igual que el mercado";
+      text += ` · mercado ${signedPercent(m.market_change_24h)} (media de las ${m.market_n} criptos del simulador): ${cmp}`;
+    }
+    rows.push(["Últimas 24 h", text]);
+  }
+  if (Number.isFinite(m.change_7d)) rows.push(["Últimos 7 días", signedPercent(m.change_7d)]);
+  if (Number.isFinite(m.volume_ratio)) {
+    const r = m.volume_ratio;
+    const lvl = r >= 1.5 ? "alto" : r <= 0.67 ? "bajo" : "normal";
+    rows.push(["Volumen 24 h", `${esNumber(r, 1)}× su media de 30 días (${lvl})`]);
+  }
+  if (Number.isFinite(m.oi_change_24h)) {
+    const txt = OI_READING_TEXT[m.reading];
+    rows.push(["Posiciones abiertas 24 h", `${signedPercent(m.oi_change_24h)}${txt ? `: ${txt}` : ""}`]);
+  }
+  const hl = m.hyperliquid;
+  if (hl && Number.isFinite(hl.funding_hourly)) {
+    const f = hl.funding_hourly;
+    let who = "nadie paga";
+    if (f !== 0) {
+      const payer = f > 0 ? "long" : "short";
+      who = `los ${sideName(payer)} pagan a los ${sideName(payer === "long" ? "short" : "long")}`;
+      if (sheet.side) who += ` (tú, en ${sideName(sheet.side)}, ${sheet.side === payer ? "pagas" : "cobras"})`;
+    }
+    rows.push(["Funding Hyperliquid", `${signedPercent(f, 4)} por hora (~${esNumber(Math.abs(f) * 24 * 365 * 100, 0)} % al año): ${who}`]);
+  }
+  for (const e of ev.recent || []) rows.push(["Ya pasó", `${e.name}: ${eventDay(e.utc_ms)}`]);
+  for (const e of ev.items || []) {
+    const effect = Number.isFinite(e.move_ratio)
+      ? ` · en ventanas de ${horizonShort(sheet.horizon_hours)} con este anuncio el movimiento ha sido ~${esNumber(e.move_ratio, 1)}× el normal`
+      : " · mueve mucho la primera hora; a este plazo el lab no ve que cambie el rango";
+    rows.push(["Dentro de tu plazo", `${e.name}: ${eventDay(e.utc_ms)}${effect}`]);
+  }
+  if (!(ev.items || []).length) {
+    const nxt = (ev.next_after || []).map((e) => `${e.name} ${eventDay(e.utc_ms)}`).join(" · ");
+    if (nxt) rows.push(["Próximos anuncios", `${nxt} (fuera de tu plazo)`]);
+  }
+  if (!rows.length) return "";
+  const list = `<dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+  return `<div class="sheet-market"><span class="label">Qué está pasando ahora</span>${list}
+    <small>Hechos en el momento del análisis (Binance y Hyperliquid; anuncios de la Fed y del IPC). Sirven para situarte, no predicen la dirección. Pivotes y Fibonacci no se muestran: medidos en el lab, no frenan el precio más que un nivel cualquiera.</small></div>`;
+}
+
 function eventRows(ev, hours) {
   if (!ev || !ev.available) return null;
   const rows = (ev.items || []).map((e) => [
@@ -3065,7 +3134,7 @@ function checkRows(sheet) {
   else if (Number.isFinite(liq.price)) rows.push(["ok", "Liquidación más allá del stop"]);
   const ev = sheet.events;
   for (const item of (ev && ev.available && ev.items) || []) {
-    rows.push(["warn", `${item.name}: ${madridTime(item.utc_ms)}, dentro del plazo (movimiento ~${esNumber(item.move_ratio, 1)}× el normal)`]);
+    rows.push(["warn", `${item.name}: ${madridTime(item.utc_ms)}, dentro del plazo${Number.isFinite(item.move_ratio) ? ` (movimiento ~${esNumber(item.move_ratio, 1)}× el normal)` : ""}`]);
   }
   const p = sheet.portfolio;
   if (p && p.available && p.n_eff) {
@@ -3175,6 +3244,7 @@ function renderDecisionSheet(sheet, symbol = "") {
     ${tiles ? `<div class="sheet-tiles">${tiles}</div>` : moneyTable(sheet)}
     ${priceLadder(sheet)}
     ${checkRows(sheet)}
+    ${marketBlock(sheet)}
     ${actionRows(sheet)}
     <details class="sheet-details"><summary>Detalles: tu historial, tu cartera, datos técnicos</summary>
       ${section("Tu historial", historyRows(sheet.history))}

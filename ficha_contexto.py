@@ -8,8 +8,9 @@ Nada de esto predice dirección. Son hechos del propio historial, una suma exact
   Diferencia declarada con el lab: el σ de cada operación pasada se aproxima con velas de 1 h de los 30 días previos
   (desviación típica × √H), no con el HAR de VOL-1, para no descargar meses de velas de 5 m.
 - Cartera (CORR-1_RESULTADOS.md): tabla de salto conjunto con BTC (2020-07..2025), n_eff ~1,5 con >= 3 posiciones.
-- Eventos (VOL-1_RESULTADOS.md): FOMC/IPC dentro del plazo; varianza ×2,6/×3,3 a 4 h y ×1,4/×1,3 a 24 h; a 7 d
-  no hay efecto útil y no se muestra. Calendario en macro_events.csv (fuentes oficiales Fed y BLS).
+- Eventos (VOL-1_RESULTADOS.md): FOMC/IPC dentro del plazo a cualquier plazo y los de los 3 últimos días; varianza
+  ×2,6/×3,3 a 4 h y ×1,4/×1,3 a 24 h; a 7 d no hay efecto útil y la cifra no se muestra (el evento sí).
+- Mercado ahora (ficha_mercado.py): cambio 24 h / 7 d frente al mercado, volumen, interés abierto, funding. Calendario en macro_events.csv (fuentes oficiales Fed y BLS).
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 import decision_kit as dk
+import ficha_mercado
 from decision_sheet import HORIZON_HOURS, fee_profile
 
 HOUR = 3_600_000
@@ -46,6 +48,7 @@ MIN_SAME_SIDE = 3
 EVENT_EFFECT = {4: {"FOMC": 2.6, "CPI": 3.3}, 24: {"FOMC": 1.4, "CPI": 1.3}}
 EVENT_NAMES = {"FOMC": "comunicado de la Fed", "CPI": "IPC de EE. UU."}
 EVENTS_FILE = Path(__file__).with_name("macro_events.csv")
+RECENT_DAYS = 3
 
 _hourly: dict[str, dict[int, float]] = {}
 _lock = threading.Lock()
@@ -259,17 +262,27 @@ def load_events(path=EVENTS_FILE):
 
 
 def events(now_ms, hours, calendar=None):
-    """Scheduled FOMC/CPI releases inside (now, now + H]; only at 4 h and 24 h (VOL-1)."""
+    """Scheduled FOMC/CPI releases inside (now, now + H] at any horizon, plus those of the last 3 days.
+    The measured effect (VOL-1) is attached only at 4 h and 24 h; at 7 d it is not useful and is not shown."""
     effect = EVENT_EFFECT.get(int(hours))
-    if effect is None:
-        return dict(available=True, shown=False, reason="no_effect_at_horizon", items=[])
     calendar = load_events() if calendar is None else calendar
     end = now_ms + int(hours * HOUR)
-    items = [dict(event=e["event"], name=EVENT_NAMES[e["event"]], utc_ms=e["utc_ms"], variance_ratio=effect[e["event"]],
-                  move_ratio=math.sqrt(effect[e["event"]]))
-             for e in calendar if now_ms < e["utc_ms"] <= end]
-    future = [e["utc_ms"] for e in calendar if e["utc_ms"] > now_ms]
-    return dict(available=True, shown=bool(items), items=items, calendar_until_ms=max(future) if future else None)
+    items = []
+    for e in calendar:
+        if now_ms < e["utc_ms"] <= end:
+            item = dict(event=e["event"], name=EVENT_NAMES[e["event"]], utc_ms=e["utc_ms"])
+            if effect is not None:
+                item.update(variance_ratio=effect[e["event"]], move_ratio=math.sqrt(effect[e["event"]]))
+            items.append(item)
+    recent = [dict(event=e["event"], name=EVENT_NAMES[e["event"]], utc_ms=e["utc_ms"])
+              for e in calendar if now_ms - RECENT_DAYS * DAY <= e["utc_ms"] <= now_ms]
+    nxt = {}
+    for e in sorted((e for e in calendar if e["utc_ms"] > end), key=lambda e: e["utc_ms"]):
+        nxt.setdefault(e["event"], dict(event=e["event"], name=EVENT_NAMES[e["event"]], utc_ms=e["utc_ms"]))
+    all_future = [e["utc_ms"] for e in calendar if e["utc_ms"] > now_ms]
+    return dict(available=True, shown=bool(items or recent), items=items, recent=recent,
+                next_after=sorted(nxt.values(), key=lambda e: e["utc_ms"]), effect_measured=effect is not None,
+                calendar_until_ms=max(all_future) if all_future else None)
 
 
 # ---------------------------------------------------------------- Lectura de la base de datos
@@ -283,7 +296,7 @@ def user_operations(db, user_id):
     return [dict(r) for r in closed], [dict(r) for r in open_]
 
 
-def build(db, user_id, proposal, sheet, now_ms, get_klines=None):
+def build(db, user_id, proposal, sheet, now_ms, get_klines=None, market_block=None):
     """All second-batch blocks; each one fails on its own without breaking the analysis."""
     out = {}
     try:
@@ -308,6 +321,7 @@ def build(db, user_id, proposal, sheet, now_ms, get_klines=None):
     out["portfolio"] = (_safe(lambda: portfolio(open_ops, proposal, new_loss, float(sheet.get("capital") or 0)))
                         if new_loss is not None else dict(available=False, reason="no_sheet"))
     out["events"] = _safe(lambda: events(now_ms, HORIZON_HOURS.get(proposal["time_horizon"], 24.0)))
+    out["market"] = _safe(lambda: (market_block or ficha_mercado.block)(str(proposal["symbol"]).upper(), now_ms))
     return out
 
 

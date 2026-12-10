@@ -4366,6 +4366,11 @@ select.field-error {
 .sheet-actions { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid rgba(60, 120, 200, 0.15); }
 .sheet-action { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sheet-action button { border: 1px solid rgba(60, 120, 200, 0.5); border-radius: 6px; background: rgba(60, 120, 200, 0.1); padding: 5px 14px; font-weight: 650; cursor: pointer; }
+.sheet-market { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid rgba(60, 120, 200, 0.15); }
+.sheet-market dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; font-size: 0.9rem; }
+.sheet-market dt { color: var(--muted, #667); }
+.sheet-market dd { margin: 0; }
+.sheet-market small { color: var(--muted, #667); }
 .sheet-details { border-top: 1px solid rgba(60, 120, 200, 0.15); padding-top: 8px; }
 .sheet-details > summary { color: var(--muted, #667); font-weight: 600; }
 .sheet-details[open] { display: grid; gap: 10px; }

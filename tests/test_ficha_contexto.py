@@ -105,7 +105,14 @@ class EventTests(unittest.TestCase):
     def test_window_by_horizon(self):
         self.assertEqual([e["event"] for e in fc.events(T0, 4, self.CAL)["items"]], ["FOMC"])
         self.assertEqual([e["event"] for e in fc.events(T0, 24, self.CAL)["items"]], ["FOMC", "CPI"])
-        self.assertFalse(fc.events(T0, 168, self.CAL)["shown"])
+        week = fc.events(T0, 168, self.CAL)
+        self.assertEqual([e["event"] for e in week["items"]], ["FOMC", "CPI"])
+        self.assertNotIn("move_ratio", week["items"][0])
+        self.assertFalse(week["effect_measured"])
+        later = fc.events(T0 + 30 * HOUR, 4, self.CAL)
+        self.assertEqual([e["event"] for e in later["recent"]], ["FOMC", "CPI"])
+        self.assertTrue(later["shown"])
+        self.assertEqual([e["event"] for e in fc.events(T0, 4, self.CAL)["next_after"]], ["CPI"])
         self.assertAlmostEqual(fc.events(T0, 4, self.CAL)["items"][0]["move_ratio"], math.sqrt(2.6))
 
     def test_calendar_file_parses_and_is_future(self):
@@ -128,11 +135,49 @@ class BuildTests(unittest.TestCase):
         def klines(*a, **k): raise RuntimeError("offline")
 
         out = fc.build(Db(), 1, dict(symbol="BTCUSDT", side="long", time_horizon="intraday_wide"),
-                       dict(capital=1000.0, chosen=dict(loss_usdt=10.0), liquidation=dict(stop_beyond=False)), T0, klines)
+                       dict(capital=1000.0, chosen=dict(loss_usdt=10.0), liquidation=dict(stop_beyond=False)), T0, klines,
+                       market_block=lambda s, t: dict(available=True, symbol=s))
+        self.assertEqual(out["market"]["symbol"], "BTCUSDT")
         self.assertTrue(out["history"]["available"])
         self.assertEqual(out["history"]["sl_sigma"]["n"], 0)
         self.assertEqual(out["portfolio"]["open_positions"], 1)
         self.assertTrue(out["events"]["available"])
+
+
+class MarketTests(unittest.TestCase):
+    def test_reading(self):
+        import ficha_mercado as fm
+        self.assertEqual(fm.reading(-0.05, -0.03), "down_oi_down")
+        self.assertEqual(fm.reading(-0.05, 0.03), "down_oi_up")
+        self.assertEqual(fm.reading(0.05, 0.03), "up_oi_up")
+        self.assertEqual(fm.reading(0.05, -0.03), "up_oi_down")
+        self.assertEqual(fm.reading(0.05, 0.005), "oi_flat")
+        self.assertIsNone(fm.reading(None, 0.1))
+
+    def test_block_offline_data(self):
+        import ficha_mercado as fm
+        fm._cache.clear()
+        day = 86_400_000
+
+        class Md:
+            def get_24h_ticker(self, s):
+                ch = {"BTCUSDT": -6.6}.get(s, -4.0)
+                return dict(priceChangePercent=str(ch), quoteVolume="2000", lastPrice="90")
+            def get_klines(self, s, interval, limit):
+                return [[i * day, 0, 0, 0, "100", 0, 0, "1000"] for i in range(38)]
+            def get_open_interest_history(self, s, period, limit):
+                return [dict(sumOpenInterestValue=str(100 - i)) for i in range(25)]
+
+        hl = lambda: {"BTC": dict(markPx="90", funding="0.0000125", openInterest="10", dayNtlVlm="5")}
+        out = fm.block("BTCUSDT", md=Md(), hl=hl)
+        self.assertAlmostEqual(out["change_24h"], -0.066)
+        self.assertAlmostEqual(out["market_change_24h"], (-6.6 - 4 * 5) / 600)
+        self.assertAlmostEqual(out["change_7d"], -0.1)
+        self.assertAlmostEqual(out["volume_ratio"], 2.0)
+        self.assertAlmostEqual(out["oi_change_24h"], 76 / 100 - 1)
+        self.assertEqual(out["reading"], "down_oi_down")
+        self.assertAlmostEqual(out["hyperliquid"]["open_interest_usd"], 900)
+        fm._cache.clear()
 
 
 if __name__ == "__main__":

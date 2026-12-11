@@ -1,0 +1,51 @@
+"""Users are analysed only with the decision sheet at every horizon (11/12/2026).
+
+The lab.4 engine is no longer run from /api/analyze (it stays only for the bots), and a LIMIT order
+analysed with the sheet can be created without the old two-stage recommendation.
+"""
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import app
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class UsersFichaOnlyTests(unittest.TestCase):
+    def payload(self, horizon, entry_type="market"):
+        return app.TradePayload(
+            symbol="BTCUSDT", side="short", time_horizon=horizon, entry_type=entry_type,
+            trigger_condition="price_gte" if entry_type == "pending" else None,
+            entry=50000.0, margin=100.0, leverage=2.0, stop_loss=52000.0, take_profit=46000.0,
+        )
+
+    def test_every_horizon_is_ficha_only(self):
+        self.assertEqual(app.FICHA_ONLY_HORIZONS, app.VALID_TIME_HORIZONS)
+
+    def test_analyze_never_calls_the_old_engine(self):
+        for horizon in sorted(app.VALID_TIME_HORIZONS):
+            for entry_type in ("market", "pending"):
+                with self.subTest(horizon=horizon, entry_type=entry_type), \
+                        mock.patch.object(app, "current_user", return_value={"id": 1}), \
+                        mock.patch.object(app, "analyze_ficha_only", return_value={"ficha_only": True}) as ficha, \
+                        mock.patch.object(app, "analyze_trade", side_effect=AssertionError("lab.4 called")), \
+                        mock.patch.object(app, "analyze_limit_trade", side_effect=AssertionError("lab.4 LIMIT called")):
+                    result = app.analyze(self.payload(horizon, entry_type), session_token="x")
+                    self.assertTrue(result["ficha_only"])
+                    ficha.assert_called_once()
+
+    def test_limit_order_no_longer_requires_the_two_stage_recommendation(self):
+        source = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertNotIn("La orden LIMIT necesita su analisis previo", source)
+        self.assertIn('if entry_type == "pending" and recommendation is not None:', source)
+
+    def test_runtime_engine_badge_is_gone(self):
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("runtimeEngineBadge", html)
+        self.assertNotIn("El motor cambia pesos", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

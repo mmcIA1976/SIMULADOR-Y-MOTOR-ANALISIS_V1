@@ -191,8 +191,9 @@ AVATAR_MIME_TO_EXT = {
 }
 VALID_OPERATION_MODES = {"training", "contest"}
 VALID_TIME_HORIZONS = {"intraday_short", "intraday_wide", "short_swing", "swing_14d"}
-# Motor v2: horizons analysed only with the decision sheet (no lab.4 engine, nothing stored for its learning).
-FICHA_ONLY_HORIZONS = {"swing_14d"}
+# Users are analysed only with the decision sheet at every horizon: the lab.4 engine is no longer run for
+# them (it stays on the server only for the bots) and nothing is stored for its learning.
+FICHA_ONLY_HORIZONS = set(VALID_TIME_HORIZONS)
 APP_HORIZON_SECONDS = {**HORIZON_SECONDS, "swing_14d": 14 * 86400}
 TIME_HORIZON_DISPLAY_NAMES = {
     "intraday_short": "intradía corto (hasta 4 horas)",
@@ -5897,7 +5898,7 @@ def market_snapshot(symbol: str = "BTCUSDT") -> dict:
 
 
 def analyze_ficha_only(user: dict, proposal, entry_type: str) -> dict:
-    """Motor v2 only (14 d): decision sheet, σ, 28 d trend, history and portfolio. The lab.4 engine is not called and
+    """Motor v2 only (every horizon): decision sheet, σ, 28 d trend, history and portfolio. The lab.4 engine is not called and
     nothing is written to recommendations, so its learning never sees these analyses."""
     hours = DECISION_SHEET_HOURS.get(proposal.time_horizon, 24.0)
     now_ms = int(time.time() * 1000)
@@ -5933,7 +5934,7 @@ def analyze_ficha_only(user: dict, proposal, entry_type: str) -> dict:
         "ficha_only": True,
         "analysis_type": "pre_trade",
         "engine_family": "ficha_v2",
-        "engine_version": "ficha-v2-14d",
+        "engine_version": "ficha-v2",
         "symbol": proposal.symbol.upper(),
         "side": proposal.side,
         "time_horizon": proposal.time_horizon,
@@ -5955,7 +5956,7 @@ def analyze(payload: TradePayload, session_token: str | None = Cookie(default=No
         raise HTTPException(
             status_code=400,
             detail=(
-                "El motor LIMIT actual admite ordenes de retroceso: LONG "
+                "Por ahora solo se admiten ordenes de retroceso: LONG "
                 "por debajo del mercado o SHORT por encima del mercado."
             ),
         )
@@ -5976,8 +5977,6 @@ def analyze(payload: TradePayload, session_token: str | None = Cookie(default=No
         raise HTTPException(status_code=400, detail="Marco temporal no valido")
     validate_trade_plan(proposal.side, proposal.entry, proposal.stop_loss, proposal.take_profit)
     if proposal.time_horizon in FICHA_ONLY_HORIZONS:
-        if entry_type == "pending":
-            raise HTTPException(status_code=400, detail="A 14 días solo se admite entrada a mercado")
         return analyze_ficha_only(user, proposal, entry_type)
     analysis_started_at = time.perf_counter()
     try:
@@ -6739,15 +6738,9 @@ def create_operation(payload: CreateOperationPayload, session_token: str | None 
                 "UPDATE recommendations SET operation_id = ? WHERE id = ? AND user_id = ?",
                 (operation_id, payload.recommendation_id, user["id"]),
             )
-        if entry_type == "pending":
-            if recommendation is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "La orden LIMIT necesita su analisis previo de dos "
-                        "etapas."
-                    ),
-                )
+        # LIMIT orders analysed with the decision sheet carry no lab.4 two-stage recommendation; only the
+        # legacy ones that do are recorded for the (paused) LIMIT learning.
+        if entry_type == "pending" and recommendation is not None:
             try:
                 persist_selected_limit_placement(
                     db,

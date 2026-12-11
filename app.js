@@ -5912,7 +5912,7 @@ function renderSelectedOperationDetail(operation) {
         <article><span>Vista actual</span><strong>${currentUser ? "Nueva operacion" : "Sin sesion"}</strong></article>
         <article><span>Marco temporal</span><strong>${timeHorizonLabel(elements.timeHorizon.value)}</strong></article>
         <article><span>Fuente de grafica</span><strong>${currentUser ? "Historial general" : "--"}</strong></article>
-        <article><span>Analisis</span><strong>${lastAnalysis ? `#${lastAnalysis.recommendation_id}` : "Pendiente"}</strong></article>
+        <article><span>Analisis</span><strong>${lastAnalysis ? (lastAnalysis.recommendation_id ? `#${lastAnalysis.recommendation_id}` : "Ficha lista") : "Pendiente"}</strong></article>
         <article><span>Resultado</span><strong>${currentUser ? "Sin abrir" : "--"}</strong></article>
       </div>
     `;

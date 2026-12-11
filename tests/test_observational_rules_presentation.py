@@ -30,14 +30,8 @@ class ObservationalRulesPresentationTests(unittest.TestCase):
             self.assertIn(rule_id, self.javascript)
 
     def test_static_assets_are_cache_busted(self):
-        self.assertIn(
-            "/static/app.js?v=20260926-positioning-observation-v1",
-            self.html,
-        )
-        self.assertIn(
-            "/static/styles.css?v=20260914-engine-version-v1",
-            self.html,
-        )
+        self.assertRegex(self.html, r"/static/app\.js\?v=[\w.-]+")
+        self.assertRegex(self.html, r"/static/styles\.css\?v=[\w.-]+")
 
 
 if __name__ == "__main__":

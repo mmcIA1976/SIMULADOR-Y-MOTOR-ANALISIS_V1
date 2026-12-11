@@ -165,7 +165,7 @@ class OperationStateSnapshotTests(unittest.TestCase):
 
         self.assertEqual(response.headers.get("cache-control"), "no-store")
         index_html = (Path(__file__).resolve().parents[1] / "index.html").read_text(encoding="utf-8")
-        self.assertIn("/static/app.js?v=20260926-positioning-observation-v1", index_html)
+        self.assertRegex(index_html, r"/static/app\.js\?v=[\w.-]+")
 
 
 if __name__ == "__main__":

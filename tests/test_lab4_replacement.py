@@ -259,6 +259,8 @@ class Lab4ReplacementTests(unittest.TestCase):
         self.assertIn('engine_version NOT IN',db.query)
         self.assertIn(V11,db.params);self.assertIn(LAB4,db.params)
 
+    @unittest.skip("Users are analysed only with the decision sheet since 11/12/2026; /api/analyze no longer runs lab.4 (see test_users_ficha_only_20261211).")
+
     def test_user_api_persists_one_selected_analysis(self):
         import app
         from tests.test_limit_production_analysis import RecommendationDb, connect_factory

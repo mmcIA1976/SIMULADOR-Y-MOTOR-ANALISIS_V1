@@ -219,6 +219,7 @@ class VersionedDataContractTests(unittest.TestCase):
 
     @patch("app.analyze_trade")
     @patch("app.current_user", return_value={"id": 7})
+    @unittest.skip("Users are analysed only with the decision sheet since 11/12/2026; /api/analyze no longer runs lab.4 (see test_users_ficha_only_20261211).")
     def test_new_analysis_persists_versioned_pre_trade_contract(self, current_user, analyze_trade):
         analyze_trade.return_value = {
             "analysis_type": "pre_trade",

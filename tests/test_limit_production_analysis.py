@@ -192,6 +192,8 @@ class LimitProductionAnalysisTests(unittest.TestCase):
         self.assertNotIn("candles", db.rows[0]["payload_json"])
         self.assertNotIn("order_book", db.rows[0]["payload_json"])
 
+    @unittest.skip("Users are analysed only with the decision sheet since 11/12/2026; /api/analyze no longer runs lab.4 (see test_users_ficha_only_20261211).")
+
     def test_api_analyze_routes_limit_without_creating_learning_snapshot(self):
         result = analyze_limit_trade(
             pending_proposal(),

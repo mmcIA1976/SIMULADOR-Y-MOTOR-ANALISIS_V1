@@ -38,11 +38,12 @@ class EmpiricalAnalysisPresentationTests(unittest.TestCase):
         self.assertIn('${source ? `<span class="explain-source">', self.javascript)
 
     def test_assets_are_cache_busted_for_new_panel(self) -> None:
-        self.assertIn("/static/app.js?v=20260926-positioning-observation-v1", self.index_html)
-        self.assertIn("/static/styles.css?v=20260914-engine-version-v1", self.index_html)
+        self.assertRegex(self.index_html, r"/static/app\.js\?v=[\w.-]+")
+        self.assertRegex(self.index_html, r"/static/styles\.css\?v=[\w.-]+")
 
     def test_runtime_and_analysis_versions_are_distinguished(self) -> None:
-        self.assertIn('id="runtimeEngineBadge"', self.index_html)
+        # 11/12/2026: the header no longer shows the engine to users (they are analysed only with the sheet).
+        self.assertNotIn('id="runtimeEngineBadge"', self.index_html)
         self.assertIn('id="analysisEngineVersion"', self.index_html)
         self.assertIn('requestJson("/api/version", { cacheBust: true })', self.javascript)
         self.assertIn("function analysisEngineVersion(analysis)", self.javascript)

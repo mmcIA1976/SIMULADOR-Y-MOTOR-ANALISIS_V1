@@ -1,6 +1,8 @@
 const elements = {
   symbol: document.querySelector("#symbol"),
   timeHorizon: document.querySelector("#timeHorizon"),
+  autoClose: document.querySelector("#autoClose"),
+  autoCloseHelp: document.querySelector("#autoCloseHelp"),
   entry: document.querySelector("#entry"),
   margin: document.querySelector("#margin"),
   leverage: document.querySelector("#leverage"),
@@ -60,6 +62,11 @@ const elements = {
   observationMonitorCode: document.querySelector("#observationMonitorCode"),
   observationMonitorEmpty: document.querySelector("#observationMonitorEmpty"),
   observationMonitorDashboard: document.querySelector("#observationMonitorDashboard"),
+  observationKpiEdgeLabel: document.querySelector("#observationKpiEdgeLabel"),
+  observationChartTitle: document.querySelector("#observationChartTitle"),
+  observationChartLegend: document.querySelector("#observationChartLegend"),
+  observationChartNote: document.querySelector("#observationChartNote"),
+  observationRuleLab: document.querySelector("#observationRuleLab"),
   observationKpiCount: document.querySelector("#observationKpiCount"),
   observationKpiCountDetail: document.querySelector("#observationKpiCountDetail"),
   observationKpiPrice: document.querySelector("#observationKpiPrice"),
@@ -120,6 +127,7 @@ const elements = {
   analysisSummary: document.querySelector("#analysisSummary"),
   analysisHighlights: document.querySelector("#analysisHighlights"),
   analysisKeypoints: document.querySelector("#analysisKeypoints"),
+  decisionSheet: document.querySelector("#decisionSheet"),
   analysisToggle: document.querySelector("#analysisToggle"),
   analysisFull: document.querySelector("#analysisFull"),
   parameterAdvice: document.querySelector("#parameterAdvice"),
@@ -162,6 +170,7 @@ const TIME_HORIZON_LABELS = {
   intraday_short: "Intradía corto · acumulado hasta 4 h",
   intraday_wide: "Intradía medio · acumulado hasta 24 h",
   short_swing: "Intradía largo · acumulado hasta 7 días",
+  swing_14d: "Swing · hasta 14 días",
 };
 let side = "long";
 let timerId = null;
@@ -247,10 +256,11 @@ function getConfig() {
 }
 
 function syncMarketEntry() {
-  if (entryMode !== "market" || selectedOperationId !== null || !hasFreshCurrentPriceForSymbol(elements.symbol.value)) {
+  if (entryMode !== "market" || selectedOperationId !== null) {
     return;
   }
-  elements.entry.value = priceInputValue(currentPrice);
+  // A market entry only takes a fresh price of the selected pair; never keep an old or another pair's price.
+  elements.entry.value = hasFreshCurrentPriceForSymbol(elements.symbol.value) ? priceInputValue(currentPrice) : "";
 }
 
 function setEntryMode(nextMode) {
@@ -264,6 +274,7 @@ function setEntryMode(nextMode) {
   if (elements.entry) {
     elements.entry.readOnly = entryMode === "market";
   }
+  syncAutoCloseField();
   if (entryMode === "market") {
     syncMarketEntry();
   } else {
@@ -368,6 +379,7 @@ function readFormDraft() {
     leverage: elements.leverage.value,
     stopLoss: elements.stopLoss.value,
     takeProfit: elements.takeProfit.value,
+    autoClose: elements.autoClose ? elements.autoClose.value !== "manual" : true,
   };
 }
 
@@ -394,6 +406,8 @@ function applyProposalDraft() {
   elements.leverage.value = draft.leverage || "10";
   elements.stopLoss.value = draft.stopLoss || "";
   elements.takeProfit.value = draft.takeProfit || "";
+  if (elements.autoClose) elements.autoClose.value = draft.autoClose === false ? "manual" : "auto";
+  syncAutoCloseField();
   syncMarketEntry();
 }
 
@@ -413,18 +427,20 @@ function applyOperationToForm(operation) {
   elements.leverage.value = String(Number(operation.leverage));
   elements.stopLoss.value = priceInputValue(operation.stop_loss);
   elements.takeProfit.value = priceInputValue(operation.take_profit);
+  if (elements.autoClose) elements.autoClose.value = operation.auto_close || operation.entry_type === "pending" ? "auto" : "manual";
   setTradeFormLocked(true);
   updateEntryOrderHelp();
 }
 
 function setTradeFormLocked(locked) {
-  for (const control of [elements.symbol, elements.timeHorizon, elements.entryType, elements.triggerCondition, elements.entry, elements.margin, elements.leverage, elements.stopLoss, elements.takeProfit]) {
+  for (const control of [elements.symbol, elements.timeHorizon, elements.autoClose, elements.entryType, elements.triggerCondition, elements.entry, elements.margin, elements.leverage, elements.stopLoss, elements.takeProfit]) {
     if (!control) continue;
     control.disabled = locked;
   }
   elements.longButton.disabled = locked;
   elements.shortButton.disabled = locked;
   elements.analyzeButton.disabled = locked;
+  syncAutoCloseField();
   elements.startSimulationButton.disabled = locked || activeOperations.filter((operation) => (operation.mode || "training") === operationMode).length >= 2;
 }
 
@@ -539,7 +555,41 @@ function getCreateOperationPayload() {
     ...getTradePayload(),
     recommendation_id: lastAnalysis ? lastAnalysis.recommendation_id : null,
     mode: operationMode,
+    auto_close: entryMode === "pending" || elements.autoClose?.value !== "manual",
   };
+}
+
+const AUTO_CLOSE_HOURS = { intraday_short: 4, intraday_wide: 24, short_swing: 168, swing_14d: 336 };
+
+// End of the horizon for an operation that closes itself (limit orders always do, by contract).
+function autoCloseAt(operation) {
+  if (!operation || !(operation.auto_close || operation.entry_type === "pending")) return null;
+  const hours = AUTO_CLOSE_HOURS[operation.time_horizon];
+  const start = Date.parse(operation.triggered_at || operation.started_at || "");
+  return hours && Number.isFinite(start) ? new Date(start + hours * 3600 * 1000) : null;
+}
+
+function autoCloseText(date) {
+  return date.toLocaleString("es-ES", { timeZone: "Europe/Madrid", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+document.querySelector("#autoClose")?.addEventListener("change", () => syncAutoCloseField());
+
+function syncAutoCloseField() {
+  if (!elements.autoClose) return;
+  const pending = entryMode === "pending";
+  const locked = elements.symbol.disabled;
+  if (pending && !locked) elements.autoClose.value = "auto";
+  elements.autoClose.disabled = pending || locked;
+  if (elements.autoCloseHelp) {
+    elements.autoCloseHelp.textContent = locked
+      ? "Estás viendo una operación ya creada: el cierre se elige al crearla (pulsa «Nueva operacion»)."
+      : pending
+        ? "Las órdenes pendientes siempre se cierran al terminar el plazo desde que se activan."
+        : elements.autoClose.value === "manual"
+          ? "Sigue abierta hasta que toque TP o SL o la cierres tú, aunque pase el plazo."
+          : "Si al acabar el marco temporal no ha tocado TP ni SL, se cierra a mercado. Puedes cerrarla tú antes.";
+  }
 }
 
 function isSameTradePayload(current, analyzed) {
@@ -1098,6 +1148,8 @@ function prepareNewOperationForm() {
   elements.margin.value = "200";
   elements.leverage.value = "10";
   elements.timeHorizon.value = "";
+  if (elements.autoClose) elements.autoClose.value = "auto";
+  syncAutoCloseField();
   syncMarketEntry();
   elements.stopLoss.value = "";
   elements.takeProfit.value = "";
@@ -1474,6 +1526,9 @@ function getOperationStateLabel(operation, result) {
   if (operation.close_reason === "take_profit") {
     return `TAKE PROFIT #${operation.id}`;
   }
+  if (operation.close_reason === "outcome_expired") {
+    return `CIERRE POR PLAZO #${operation.id}`;
+  }
   if (operation.observation_status === "OBSERVING") {
     return `OBSERVACION #${operation.id}`;
   }
@@ -1488,7 +1543,9 @@ function getOperationVisualStatus(operation) {
     return { label: "PROPUESTA", headline: "Operacion propuesta pendiente de iniciar", htmlHeadline: "Operacion propuesta pendiente de iniciar", className: "state-proposal", result: "Sin abrir" };
   }
   if (operation.status === "OPEN") {
-    return { label: `ABIERTA #${operation.id}`, headline: `Operacion #${operation.id} abierta en seguimiento`, htmlHeadline: `Operacion #${operation.id} abierta en seguimiento`, className: "state-open", result: "Operacion en curso" };
+    const ends = autoCloseAt(operation);
+    const tail = ends ? ` · cierre automático el ${autoCloseText(ends)}` : "";
+    return { label: `ABIERTA #${operation.id}`, headline: `Operacion #${operation.id} abierta en seguimiento${tail}`, htmlHeadline: `Operacion #${operation.id} abierta en seguimiento${tail}`, className: "state-open", result: `Operacion en curso${tail}` };
   }
   if (operation.status === "PENDING_ENTRY") {
     return { label: `PENDIENTE #${operation.id}`, headline: `Orden pendiente #${operation.id} esperando activacion`, htmlHeadline: `Orden pendiente #${operation.id} esperando activacion`, className: "state-pending", result: "Esperando precio de entrada" };
@@ -1504,6 +1561,11 @@ function getOperationVisualStatus(operation) {
   }
   if (operation.close_reason === "take_profit") {
     return { label: `TAKE PROFIT #${operation.id}`, headline: `Operacion #${operation.id} cerrada con ganancias por alcanzar TAKE PROFIT`, htmlHeadline: `Operacion #${operation.id} cerrada con <span class="keyword-profit">ganancias</span> por alcanzar <span class="keyword-profit">TAKE PROFIT</span>`, className: "state-target", result: "Operacion cerrada con ganancias por take profit" };
+  }
+  if (operation.close_reason === "outcome_expired") {
+    const word = isProfit ? "ganancias" : isLoss ? "perdidas" : "resultado neutro";
+    const cls = isProfit ? "keyword-profit" : isLoss ? "keyword-loss" : "";
+    return { label: `CIERRE POR PLAZO #${operation.id}`, headline: `Operacion #${operation.id} cerrada automaticamente al terminar el plazo con ${word}`, htmlHeadline: `Operacion #${operation.id} cerrada automaticamente al terminar el plazo con <span class="${cls}">${word}</span>`, className: isProfit ? "state-target" : "state-closed", result: "Cierre automatico por plazo, sin tocar TP ni SL" };
   }
   if (operation.close_reason === "take_partial" || (operation.close_reason === "manual" && isProfit)) {
     return { label: `GANANCIA MANUAL #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario en ganancias antes de alcanzar TAKE PROFIT`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario en <span class="keyword-profit">ganancias</span> antes de alcanzar <span class="keyword-profit">TAKE PROFIT</span>`, className: "state-target", result: "Toma de ganancias manual pendiente de comparar con el plan" };
@@ -2533,6 +2595,722 @@ function biasLabel(bias) {
   }[bias] || "Neutro";
 }
 
+function usdt(value) {
+  return Number.isFinite(value) ? `${value.toFixed(2)} USDT` : "--";
+}
+
+// Motor v2 beta: exact sizing and costs for the plan (no market prediction).
+// Motor v2 (lab): only exact calculations and validated measures; no direction, no market prediction.
+const CLEAN_ANALYSIS_VIEW = true;
+
+function esNumber(value, digits = 2) {
+  return Number.isFinite(value)
+    ? value.toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    : "--";
+}
+
+function esUsdt(value) {
+  return Number.isFinite(value) ? `${esNumber(value, 2)} USDT` : "--";
+}
+
+function esPercent(value, digits = 1) {
+  return Number.isFinite(value) ? `${esNumber(value * 100, digits)} %` : "--";
+}
+
+function touchText(touch) {
+  if (!touch || !Number.isFinite(touch.probability)) return "--";
+  if (touch.bound === "above") return `más del ${esPercent(touch.probability, 0)}`;
+  if (touch.bound === "below") return `menos del ${esPercent(touch.probability, 0)}`;
+  return `${esPercent(touch.probability, 0)}`;
+}
+
+function sideName(side) {
+  return side === "short" ? "SHORT" : "LONG";
+}
+
+function symbolName(symbol) {
+  return String(symbol || "").toUpperCase().replace(/USDT$/, "");
+}
+
+function madridTime(ms) {
+  return new Date(ms).toLocaleString("es-ES", { timeZone: "Europe/Madrid", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function portfolioRows(p) {
+  if (!p || !p.available || !p.open_positions) return null;
+  const rows = [["Si saltan todos tus SL", `-${esUsdt(p.total_loss)} (${esPercent(p.total_share)} de tu capital) · ${p.open_positions} abiertas + este plan`]];
+  const side = sideName(p.side);
+  for (const c of p.co_sl || []) {
+    rows.push([`BTC y ${symbolName(c.alt)}`, `cuando salta un SL de BTC en ${side}, el de ${symbolName(c.alt)} en ${side} salta también el ${esPercent(c.conditional, 0)} de las veces (lo normal es el ${esPercent(c.normal, 0)})`]);
+  }
+  const note = p.n_eff
+    ? `<small>Tus ${p.same_side} posiciones ${side} se comportan como ~${esNumber(p.n_eff, 1)} apuestas independientes: no diversifican. Cuenta la pérdida total como una sola.</small>`
+    : "";
+  return { rows, note };
+}
+
+const OI_READING_TEXT = {
+  down_oi_down: "baja y se cierran posiciones: empujan la caída stops y liquidaciones de LONG",
+  down_oi_up: "baja y se abren posiciones: entran SHORT nuevos",
+  up_oi_up: "sube y se abren posiciones: entran LONG nuevos",
+  up_oi_down: "sube y se cierran posiciones: empujan la subida cierres de SHORT",
+  oi_flat: "apenas cambia: el movimiento no viene de posiciones nuevas ni de cierres",
+};
+
+function signedPercent(v, digits = 1) {
+  return Number.isFinite(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${esNumber(Math.abs(v) * 100, digits)} %` : "--";
+}
+
+function eventDay(ms) {
+  return new Date(ms).toLocaleString("es-ES", { timeZone: "Europe/Madrid", weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+// «Qué está pasando ahora»: market facts at analysis time (ficha_mercado.py + events). Context, not prediction.
+function marketBlock(sheet) {
+  const m = sheet.market || {};
+  const ev = sheet.events || {};
+  const name = symbolName(sheet.symbol || m.symbol);
+  const rows = [];
+  if (Number.isFinite(m.change_24h)) {
+    let text = `${name} ${signedPercent(m.change_24h)}`;
+    if (Number.isFinite(m.market_change_24h)) {
+      const rel = m.relative_24h;
+      const cmp = rel < -0.01 ? "peor que el mercado" : rel > 0.01 ? "mejor que el mercado" : "igual que el mercado";
+      text += ` · mercado ${signedPercent(m.market_change_24h)} (media de las ${m.market_n} criptos del simulador): ${cmp}`;
+    }
+    rows.push(["Últimas 24 h", text]);
+  }
+  if (Number.isFinite(m.change_7d)) rows.push(["Últimos 7 días", signedPercent(m.change_7d)]);
+  if (Number.isFinite(m.volume_ratio)) {
+    const r = m.volume_ratio;
+    const lvl = r >= 1.5 ? "alto" : r <= 0.67 ? "bajo" : "normal";
+    rows.push(["Volumen 24 h", `${esNumber(r, 1)}× su media de 30 días (${lvl})`]);
+  }
+  if (Number.isFinite(m.oi_change_24h)) {
+    const txt = OI_READING_TEXT[m.reading];
+    rows.push(["Posiciones abiertas 24 h", `${signedPercent(m.oi_change_24h)}${txt ? `: ${txt}` : ""}`]);
+  }
+  const hl = m.hyperliquid;
+  if (hl && Number.isFinite(hl.funding_hourly)) {
+    const f = hl.funding_hourly;
+    let who = "nadie paga";
+    if (f !== 0) {
+      const payer = f > 0 ? "long" : "short";
+      who = `los ${sideName(payer)} pagan a los ${sideName(payer === "long" ? "short" : "long")}`;
+      if (sheet.side) who += ` (tú, en ${sideName(sheet.side)}, ${sheet.side === payer ? "pagas" : "cobras"})`;
+    }
+    rows.push(["Funding Hyperliquid", `${signedPercent(f, 4)} por hora (~${esNumber(Math.abs(f) * 24 * 365 * 100, 0)} % al año): ${who}`]);
+  }
+  for (const e of ev.recent || []) rows.push(["Ya pasó", `${e.name}: ${eventDay(e.utc_ms)}`]);
+  for (const e of ev.items || []) {
+    const effect = Number.isFinite(e.move_ratio)
+      ? ` · en ventanas de ${horizonShort(sheet.horizon_hours)} con este anuncio el movimiento ha sido ~${esNumber(e.move_ratio, 1)}× el normal`
+      : " · mueve mucho la primera hora; a este plazo el lab no ve que cambie el rango";
+    rows.push(["Dentro de tu plazo", `${e.name}: ${eventDay(e.utc_ms)}${effect}`]);
+  }
+  if (!(ev.items || []).length) {
+    const nxt = (ev.next_after || []).map((e) => `${e.name} ${eventDay(e.utc_ms)}`).join(" · ");
+    if (nxt) rows.push(["Próximos anuncios", `${nxt} (fuera de tu plazo)`]);
+  }
+  if (!rows.length) return "";
+  const list = `<dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+  return `<div class="sheet-market"><span class="label">Qué está pasando ahora</span>${list}
+    <small>Hechos en el momento del análisis (Binance y Hyperliquid; anuncios de la Fed y del IPC). Sirven para situarte, no predicen la dirección. Pivotes y Fibonacci no se muestran: medidos en el lab, no frenan el precio más que un nivel cualquiera.</small></div>`;
+}
+
+function eventRows(ev, hours) {
+  if (!ev || !ev.available) return null;
+  const rows = (ev.items || []).map((e) => [
+    `${e.name}`,
+    `${madridTime(e.utc_ms)} (hora de Madrid): en ventanas de ${hours === 4 ? "4 h" : "24 h"} con este anuncio el movimiento ha sido ~${esNumber(e.move_ratio, 1)}× el normal`,
+  ]);
+  const stale = ev.reason !== "no_effect_at_horizon" && !ev.calendar_until_ms;
+  if (!rows.length && !stale) return null;
+  const note = rows.length
+    ? "<small>Medido en el laboratorio (2020–2026). La σ y la probabilidad de toque de arriba no incluyen este efecto.</small>"
+    : "<small>El calendario de anuncios de la Fed y del IPC no tiene fechas futuras: hay que actualizarlo.</small>";
+  return { rows, note };
+}
+
+const STOP_DISTANCE_TEXT = [
+  [0.5, "muy cerca: un movimiento normal del precio lo toca casi seguro"],
+  [1.0, "cerca: está dentro del vaivén normal del plazo"],
+  [2.0, "a una distancia normal para el plazo"],
+  [Infinity, "lejos: solo lo toca un movimiento grande"],
+];
+const HISTORY_BIN_TEXT = {
+  "menos de 0,5σ": "muy cerca",
+  "0,5–1σ": "cerca",
+  "1–2σ": "a distancia normal",
+  "más de 2σ": "lejos",
+};
+
+function stopDistanceText(slSigma) {
+  return (STOP_DISTANCE_TEXT.find(([limit]) => slSigma < limit) || STOP_DISTANCE_TEXT[3])[1];
+}
+
+function priceText(value) {
+  if (!Number.isFinite(value)) return "--";
+  const digits = value >= 1000 ? 0 : value >= 10 ? 2 : value >= 1 ? 3 : 5;
+  return esNumber(value, digits);
+}
+
+function halfText(x) {
+  const v = Math.round(x * 2) / 2;
+  return esNumber(v, Number.isInteger(v) ? 0 : 1);
+}
+
+function horizonDays(hours) {
+  return hours === 336 ? 14 : 7;
+}
+
+function horizonText(hours) {
+  return hours === 4 ? "4 horas" : hours === 24 ? "24 horas" : hours === 336 ? "2 semanas" : "1 semana";
+}
+
+function historyRows(h) {
+  if (!h || !h.available) return null;
+  const rows = [];
+  const e = h.edge || {};
+  if (e.reading === "not_enough" || !e.n_resolved) {
+    rows.push(["¿Aciertas más que el azar?", `aún no se puede saber: hacen falta ${e.min_resolved || 50} operaciones cerradas en objetivo o stop y tienes ${e.n_resolved || 0}`]);
+  } else {
+    const reading = e.reading === "above_chance" ? "aciertas MÁS que el azar" : e.reading === "below_chance" ? "aciertas MENOS que el azar" : "no se distingue del azar";
+    rows.push(["¿Aciertas más que el azar?", `de tus ${e.n_resolved} operaciones cerradas en objetivo o stop, ${Math.round(e.tp_share * 100)} de cada 100 llegaron al objetivo; con las distancias que pusiste, por pura suerte habrían sido unas ${Math.round(e.mean_p_geo * 100)} → ${reading}`]);
+  }
+  const s = h.sl_sigma || {};
+  if (s.n) {
+    for (const b of s.bins || []) {
+      rows.push([`Stop ${HISTORY_BIN_TEXT[b.label] || b.label}`, `de ${b.n} operaciones así, ${Math.round(b.sl_share * 10)} de cada 10 acabaron en el stop`]);
+    }
+    if (Number.isFinite(s.this_plan)) rows.push(["Este plan", `su stop está ${stopDistanceText(s.this_plan).split(":")[0]}`]);
+  }
+  const m = h.margin_loss || {};
+  if (m.n) {
+    rows.push(["Cuánto margen pierdes cuando salta el stop", `con tu apalancamiento habitual (×${esNumber(m.leverage, 0)}), normalmente el ${Math.round(m.median * 100)} % del margen; 1 de cada 10 veces, más del ${Math.round(m.p90 * 100)} %`]);
+  }
+  return { rows, note: "<small>Sale de tus operaciones cerradas: es tu espejo, no un pronóstico.</small>" };
+}
+
+function signedUsdt(value) {
+  return `${value > 0 ? "+" : value < 0 ? "−" : ""}${esNumber(Math.abs(value), 0)}`;
+}
+
+function referencePlanHtml(r, index, days) {
+  const [tp, sl, time, total] = r.exits || [];
+  const per100 = (n) => Math.round((100 * n) / total);
+  const results = (r.results || []).map((p) => `${signedUsdt(p[r.side])} (${p.period})`).join(", ");
+  const title = r.tested
+    ? `Versión amplia · la que se probó`
+    : `Versión ajustada · informativa, no es la regla probada`;
+  const rows = [
+    ["Lado", `${sideName(r.side)} (a favor de la tendencia)`],
+    ["Stop", `${priceText(r.stop)}`],
+    ["Objetivo", `${priceText(r.take)}`],
+    ["Cierre", `a los ${days} días si no ha tocado ninguno (con «Cerrar automáticamente al terminar el plazo» la app la cierra sola)`],
+    ["Tamaño", `margen de ~${esNumber(r.margin, 0)} USDT a ×2: si salta el stop pierdes ~${esNumber(r.loss_usdt, 0)} USDT (el 1 % de tu capital); si llega al objetivo ganas ~${esNumber(r.win_usdt, 0)} USDT`],
+  ];
+  if (total) {
+    rows.push(["De cada 100 así", `~${per100(tp)} llegaron al objetivo, ~${per100(sl)} al stop y ~${per100(time)} se cerraron a los ${days} días (${r.exits_scope})`]);
+  }
+  rows.push([`Resultado en las pruebas (${sideName(r.side)})`, `${results} USDT por cada 1.000 de capital, arriesgando el 1 % y con comisiones`]);
+  return `
+    <div class="decision-sheet-reference">
+      <strong>${escapeHtml(title)}</strong>
+      <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+      <button type="button" class="decision-sheet-use-reference" data-reference-index="${index}">Usar este plan en el formulario</button>
+    </div>`;
+}
+
+function trendSection(sheet) {
+  const sig = sheet.sigma || {};
+  const t = sig.trend_28d;
+  if (!t) return "";
+  const days = horizonDays(sig.horizon_hours);
+  const head = `<span class="label">¿Vas a favor de lo que ha funcionado?</span>`;
+  if (!t.available) {
+    return `${head}<small>No se pudo calcular la tendencia de 28 días (faltan velas).</small>`;
+  }
+  const down = t.direction === "down";
+  const coin = symbolName(sheet.symbol || "");
+  const lines = [
+    `<p>En los últimos 28 días ${escapeHtml(coin || "el precio")} ha ${down ? "bajado" : "subido"} un ${escapeHtml(esPercent(Math.abs(t.return_28d)))}.
+     Tu plan es ${sideName(sheet.side)}: <strong>${t.aligned ? "va a favor de esa tendencia" : "va en contra de esa tendencia"}</strong>.</p>`,
+    `<p>A ${days} días, lo único que ha ganado dinero en las pruebas del laboratorio (2020–2026, 6 criptos, con comisiones) es abrir a favor de la tendencia de 28 días. Elegir el lado al azar salió peor casi siempre.${t.aligned ? "" : " Tu plan apuesta por lo contrario: puede salir bien, pero no tiene esa evidencia detrás."}</p>`,
+  ];
+  if (!t.tested_pair) {
+    lines.push("<small>Esta cripto no estaba en las pruebas (BTC, ETH, SOL, BNB, XRP e INJ): tómalo solo como dato.</small>");
+  }
+  const refs = t.reference || [];
+  let refHtml = "";
+  if (refs.length) {
+    refHtml = `<span class="label">Plan de referencia · lo que se probó a ${days} días</span>`
+      + refs.map((r, i) => referencePlanHtml(r, i, days)).join("");
+    const wide = refs.find((r) => r.tested) || refs[0];
+    const chosen = sheet.chosen || {};
+    const myStopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
+    const refStopPct = Math.abs(wide.stop - sheet.entry) / sheet.entry;
+    const compare = [
+      ["Lado", sheet.side === wide.side ? `el mismo (${sideName(sheet.side)})` : `el contrario: tú ${sideName(sheet.side)}, la referencia ${sideName(wide.side)}`],
+      ["Distancia del stop", `el tuyo a ${esPercent(myStopPct)} del precio; el de referencia a ${esPercent(refStopPct)}${myStopPct < refStopPct * 0.67 ? " (el tuyo está bastante más cerca: saltará más a menudo)" : myStopPct > refStopPct * 1.5 ? " (el tuyo está bastante más lejos)" : " (parecido)"}`],
+      ["Riesgo", `tú arriesgas el ${esPercent(chosen.risk_fraction)} del capital; la referencia, el 1 %`],
+    ];
+    refHtml += `<span class="label">Tu plan comparado</span><dl>${compare.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+    refHtml += `<details class="decision-sheet-why"><summary>¿Por qué la ganancia por operación es pequeña?</summary>
+      <p>Porque se arriesga solo el 1 % del capital en cada operación. En las pruebas, arriesgar el 2 % dio +20–30 % al año, pero con caídas de la cuenta del 17–31 % por el camino; con el 3 % la cuenta llegó a caer un 44 %, y concentrar la mitad del capital o más en 1–3 posiciones llevó a caídas del 69–95 %. La ganancia sale de repetir muchas operaciones con la misma regla, no de acertar una grande.</p>
+      <p>${refs.length > 1 ? "La versión ajustada no fue la regla probada: se muestra para comparar. " : ""}Aún no está calculado cuántas de cada 100 operaciones acabaron con dinero ganado (incluidas las cerradas por tiempo): lo tiene que calcular el laboratorio.</p>
+    </details>`;
+  }
+  return head + lines.join("") + refHtml;
+}
+
+function stopSection(sheet) {
+  const sig = sheet.sigma || {};
+  const head = `<span class="label">¿Tu stop aguanta el vaivén normal?</span>`;
+  if (!sig.available) return `${head}<small>No se pudo medir cuánto se mueve el precio (faltan velas de los últimos 30 días).</small>`;
+  const coin = symbolName(sheet.symbol || "") || "el precio";
+  const move = sig.sigma_h * sheet.entry;
+  const stopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
+  const takePct = Math.abs(sheet.take - sheet.entry) / sheet.entry;
+  const lines = [
+    `<p>En ${horizonText(sig.horizon_hours)}, ${escapeHtml(coin)} se mueve normalmente ±${escapeHtml(esPercent(sig.sigma_h))} (unos ${escapeHtml(priceText(move))} USDT), según los últimos 30 días.</p>`,
+    `<p>Tu stop está a ${escapeHtml(esPercent(stopPct))} del precio: <strong>${escapeHtml(stopDistanceText(sig.sl_sigma))}</strong>. Tu objetivo está a ${escapeHtml(esPercent(takePct))}.</p>`,
+  ];
+  if (sig.touch_24h) {
+    const tenth = (touch) => {
+      if (!touch || !Number.isFinite(touch.probability)) return null;
+      const n = Math.round(touch.probability * 10);
+      if (touch.bound === "above") return `más de ${n}`;
+      if (n < 1) return "menos de 1";
+      return touch.bound === "below" ? `menos de ${n}` : `unos ${n}`;
+    };
+    const sl = tenth(sig.touch_24h.sl);
+    const tp = tenth(sig.touch_24h.tp);
+    if (sl != null && tp != null) {
+      lines.push(`<p>De cada 10 días como este, el precio llega a la altura de tu stop ${sl} y a la de tu objetivo ${tp} (cada uno por separado, no cuál antes).</p>`);
+    }
+  }
+  return head + lines.join("");
+}
+
+function actionableWarnings(sheet) {
+  const chosen = sheet.chosen || {};
+  const suggested = sheet.suggested || {};
+  const lev = Math.min(Number(chosen.leverage) || 2, 10);
+  const marginFor1 = Number.isFinite(suggested.notional) ? suggested.notional / lev : null;
+  const sizeHint = marginFor1 ? `usa un margen de ~${esNumber(marginFor1, 0)} USDT a ×${esNumber(lev, 0)}` : "baja el margen";
+  const texts = {
+    tp_does_not_cover_costs: "El objetivo no cubre ni las comisiones: aunque acierte, pierdes. Aleja el objetivo.",
+    needs_majority_hits: "Necesitas acertar más de la mitad de las veces para no perder: aleja el objetivo.",
+    reward_below_risk_after_costs: "Si acierta ganas menos de lo que pierdes si falla: aleja el objetivo o acerca el stop.",
+    costs_eat_target: "Las comisiones se comen buena parte de lo que ganarías: el objetivo está demasiado cerca.",
+    risk_above_2pct: `Si salta el stop pierdes el ${esPercent(chosen.risk_fraction)} de tu capital. Para arriesgar el 1 %, ${sizeHint}.`,
+    leverage_above_retail_limit: `El simulador permite como máximo ×10: baja el apalancamiento${marginFor1 ? ` (para arriesgar el 1 %, margen de ~${esNumber(suggested.notional / 10, 0)} USDT a ×10)` : ""}.`,
+    size_capped_by_leverage: "El stop está tan cerca que ni a ×10 llegas a arriesgar el 1 %: el stop está casi encima del precio.",
+  };
+  return (sheet.warnings || [])
+    .filter((w) => w.code !== "stop_beyond_liquidation")
+    .map((w) => texts[w.code] || String(w.text).replace(/(\d)\.(\d)/g, "$1,$2"));
+}
+
+function technicalDetails(sheet) {
+  const chosen = sheet.chosen || {};
+  const suggested = sheet.suggested || {};
+  const liq = sheet.liquidation || {};
+  const sig = sheet.sigma || {};
+  const rows = [];
+  if (sig.available) {
+    rows.push(["σ del plazo (std 5 m de 30 días × √(H·12))", esPercent(sig.sigma_h, 2)]);
+    rows.push(["Distancia del SL / TP", `${esNumber(sig.sl_sigma, 2)} σ / ${esNumber(sig.tp_sigma, 2)} σ`]);
+    if (sig.touch_24h) rows.push(["Toque en 24 h (tabla validada)", `SL ${touchText(sig.touch_24h.sl)} · TP ${touchText(sig.touch_24h.tp)}`]);
+  }
+  rows.push(["Acierto mínimo para no perder", sheet.breakeven_win_rate == null ? "imposible" : esPercent(sheet.breakeven_win_rate)]);
+  rows.push(["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? esNumber(sheet.rr_net, 2) : "--"]);
+  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL (Hyperliquid: 0,045 % a mercado, 0,015 % el TP con orden límite)`]);
+  rows.push(["Funding", sheet.funding_source === "analysis_latest_rate" ? `${esUsdt(chosen.funding_usdt)} estimado en el plazo` : "no disponible (se asume 0)"]);
+  if (Number.isFinite(liq.price)) rows.push(["Liquidación aproximada", priceText(liq.price)]);
+  rows.push(["Posición para arriesgar 1 %", `${esUsdt(suggested.notional)}${suggested.capped_by_leverage ? " (recortada por el máximo ×10)" : ""}`]);
+  const t = sig.trend_28d;
+  if (t && t.available) {
+    const key = t.direction === "down" ? "short" : "long";
+    rows.push(["Tendencia 28 d", `${esPercent(t.return_28d, 2)} · fuente: ${t.source}`]);
+    for (const e of t.evidence || []) {
+      rows.push([`Evidencia ${e.period}`, `neto ${signedUsdt(e.net)} · LONG ${signedUsdt(e.long)} · SHORT ${signedUsdt(e.short)} · azar mejor en ${Number.isFinite(e.null_share) ? esPercent(e.null_share, 0) : "--"}`]);
+    }
+    rows.push(["Geometría probada", "SL 1,5 σ, TP 3 σ, cierre en el plazo; ajustada (SL = TP = 1 σ) solo informativa"]);
+  }
+  return `<details class="decision-sheet-tech"><summary>Ver detalles técnicos</summary>
+    <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
+    <small>Cálculo exacto con comisiones; no predice hacia dónde irá el precio. Los umbrales de aviso y las palabras «cerca/lejos» son criterios de prudencia, no medidas validadas.</small>
+  </details>`;
+}
+
+function applyReferencePlan(r) {
+  setSide(r.side);
+  const put = (input, value) => {
+    if (!input) return;
+    input.value = String(value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  put(elements.leverage, 2);
+  put(elements.margin, Number(r.margin.toFixed(2)));
+  put(elements.stopLoss, Number(r.stop.toPrecision(6)));
+  put(elements.takeProfit, Number(r.take.toPrecision(6)));
+}
+
+function feeRateText(rate) {
+  return `${esNumber(rate * 100, 3).replace(/0$/, "")} %`;
+}
+
+// Plain breakdown of what the plan wins or loses: price move, each fee (which order, which rate) and funding.
+function stakeBreakdown(sheet) {
+  const c = sheet.chosen || {};
+  const u = sheet.per_notional || {};
+  const fees = sheet.fees || {};
+  const n = Number(c.notional);
+  if (!Number.isFinite(n) || !Number.isFinite(u.move_tp)) return "";
+  const pending = sheet.entry_type === "pending";
+  const entryFee = n * u.fee_entry;
+  const entryLabel = pending
+    ? `Comisión de entrada (orden límite, ${feeRateText(fees.maker)})`
+    : `Comisión de entrada (orden a mercado, ${feeRateText(fees.taker)})`;
+  const days = sheet.horizon_hours >= 24 ? `${esNumber(sheet.horizon_hours / 24, 0)} días` : `${esNumber(sheet.horizon_hours, 0)} h`;
+  const fundingKnown = sheet.funding_source === "analysis_latest_rate";
+  const funding = n * (u.funding || 0);
+  const fundingLabel = fundingKnown
+    ? `Funding estimado si sigue abierta ${days} (${funding < 0 ? "lo pagas" : "lo cobras"})`
+    : "Funding (dato no disponible: se cuenta 0)";
+  const line = (label, value) => `<tr><td>${escapeHtml(label)}</td><td class="num">${escapeHtml(value)}</td></tr>`;
+  const signed = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${esNumber(Math.abs(v), 3)}`;
+  const block = (title, move, exitLabel, exitFee, total, totalText) => `
+    <table class="decision-sheet-breakdown">
+      <caption>${escapeHtml(title)}</caption>
+      ${line("Movimiento del precio hasta ahí", signed(move))}
+      ${line(entryLabel, signed(-entryFee))}
+      ${line(exitLabel, signed(-exitFee))}
+      ${line(fundingLabel, signed(funding))}
+      <tr class="total"><td>${escapeHtml(totalText)}</td><td class="num">${escapeHtml(signed(total))} USDT</td></tr>
+    </table>`;
+  const posText = `Posición de ${esUsdt(n)} (${esUsdt(Number(c.margin))} de margen × ${esNumber(Number(c.leverage), 0)}). Comisiones de ${/hyperliquid/i.test(fees.venue || "") ? "Hyperliquid (nivel base, sin descuentos)" : escapeHtml(fees.venue || "")}, sobre el tamaño de la posición.`;
+  return `<small>${posText}</small>`
+    + block("Si llega al objetivo", n * u.move_tp, `Comisión de salida en el objetivo (orden límite, ${feeRateText(fees.maker)})`, n * u.fee_tp, c.win_usdt, "Ganas en total")
+    + block("Si salta el stop", -n * u.move_sl, `Comisión de salida en el stop (orden a mercado, ${feeRateText(fees.taker)})`, n * u.fee_sl, -c.loss_usdt, `Pierdes en total (el ${esPercent(c.risk_fraction)} de tu capital)`);
+}
+
+// "A favor / en contra" in plain words: the plan's shape alone is a fair bet minus costs; only an edge
+// (28 d trend at 7/14 d, validated in the lab) can tip it. Chance = driftless first touch (log distances).
+function planVerdict(sheet) {
+  const e = Number(sheet.entry), sl = Number(sheet.stop), tp = Number(sheet.take);
+  const be = sheet.breakeven_win_rate;
+  const head = `<span class="label">¿Este plan juega a favor o en contra?</span>`;
+  if (be == null) {
+    return `${head}<p class="decision-sheet-verdict against"><strong>En contra:</strong> el objetivo no cubre ni las comisiones; aunque llegue, pierdes.</p>`;
+  }
+  const a = Math.abs(Math.log(e / sl));
+  const b = Math.abs(Math.log(tp / e));
+  const chance = a / (a + b);
+  const chance100 = Math.round(chance * 100);
+  const need100 = Math.round(be * 100);
+  const gap = need100 > chance100
+    ? "un poco más por las comisiones (y el funding, si lo pagas). O sea, el plan por sí solo es una apuesta justa menos los costes."
+    : need100 < chance100
+      ? "algo menos, porque el funding que cobrarías si sigue abierta todo el plazo compensa las comisiones. O sea, el plan por sí solo es una apuesta casi justa."
+      : "las mismas, porque comisiones y funding casi se compensan. O sea, el plan por sí solo es una apuesta justa, ni a favor ni en contra.";
+  const sig = sheet.sigma || {};
+  const t = sig.trend_28d;
+  const edge = sheet.history && sheet.history.edge;
+  let verdict, cls, why;
+  if (t && t.available && t.tested_pair) {
+    const days = horizonDays(sig.horizon_hours);
+    if (t.aligned) {
+      verdict = "A favor";
+      cls = "favor";
+      why = `va con la tendencia de 28 días, lo único que ha dado ventaja sobre el azar a ${days} días en las pruebas.`
+        + (t.geometry_close ? "" : " Ojo: esa ventaja se midió con otro stop y otro objetivo (los del plan de referencia), así que con los tuyos puede ser menor.");
+    } else {
+      verdict = "En contra";
+      cls = "against";
+      why = `va contra la tendencia de 28 días, que es lo único que ha dado ventaja a ${days} días en las pruebas, y además pagas comisiones.`;
+    }
+  } else {
+    verdict = "Azar, sin ventaja";
+    cls = "against";
+    why = (t && t.available
+      ? "esta cripto no estaba en las pruebas, así que no hay ninguna ventaja demostrada."
+      : "a este plazo el laboratorio no ha encontrado nada que dé ventaja sobre el azar.")
+      + (need100 > chance100
+        ? " A la larga, operaciones así pierden lo que se llevan las comisiones."
+        : " A la larga, operaciones así quedan en torno a cero.");
+  }
+  const parts = [
+    `<p class="decision-sheet-verdict ${cls}"><strong>${verdict}:</strong> ${escapeHtml(why)}</p>`,
+    `<p>Por qué: si el precio se moviera al azar, con tu stop y tu objetivo llegaría antes al objetivo unas <strong>${chance100} de cada 100</strong> veces. Para no perder dinero necesitas unas <strong>${need100}</strong>, ${gap}</p>`,
+    `<p>Mover el stop o el objetivo no lo arregla: si acercas el objetivo llegas más veces pero ganas menos cada vez, y al revés; se compensa. Lo único que lo pone a favor es tener una ventaja real sobre el azar.</p>`,
+  ];
+  if (edge && edge.reading && edge.reading !== "not_enough") {
+    const mine = edge.reading === "above_chance" ? "por encima del azar" : edge.reading === "below_chance" ? "por debajo del azar" : "igual que el azar";
+    parts.push(`<small>Tu historial: hasta ahora aciertas ${mine} (lo ves abajo, en «Tu historial»).</small>`);
+  }
+  return head + parts.join("");
+}
+
+function horizonShort(hours) {
+  return hours === 4 ? "4 h" : hours === 24 ? "24 h" : hours === 336 ? "2 semanas" : "1 semana";
+}
+
+// Short verdict for the banner: [kind, title, one line].
+function verdictLine(sheet) {
+  const sig = sheet.sigma || {};
+  const t = sig.trend_28d;
+  const coin = symbolName(sheet.symbol) || "el precio";
+  if (sheet.breakeven_win_rate == null) return ["against", "En contra", "el objetivo no cubre ni las comisiones"];
+  if (t && t.available && t.tested_pair) {
+    const trend = `${esPercent(t.return_28d, 0).replace("-", "−")}`;
+    return t.aligned
+      ? ["favor", "A favor", `vas con la tendencia de 28 días de ${coin} (${trend}), lo único con ventaja probada a ${horizonShort(sig.horizon_hours)}`]
+      : ["against", "En contra", `vas contra la tendencia de 28 días de ${coin} (${trend}), lo único con ventaja probada a ${horizonShort(sig.horizon_hours)}`];
+  }
+  return ["neutral", "Sin ventaja", t && t.available
+    ? "esta cripto no está en las pruebas: es azar menos comisiones"
+    : `a ${horizonShort(sig.horizon_hours)} no hay ninguna ventaja probada: es azar menos comisiones`];
+}
+
+function priceLadder(sheet) {
+  const sig = sheet.sigma || {};
+  const liq = sheet.liquidation || {};
+  const e = Number(sheet.entry), sl = Number(sheet.stop), tp = Number(sheet.take);
+  const marks = [
+    { v: sl, label: "stop", cls: "sl" },
+    { v: e, label: "entrada", cls: "entry" },
+    { v: tp, label: "objetivo", cls: "tp" },
+  ];
+  if (Number.isFinite(liq.price) && liq.price > 0) marks.push({ v: liq.price, label: "liquidación", cls: "liq" });
+  let band = null;
+  if (sig.available && Number.isFinite(sig.sigma_h)) band = [e * Math.exp(-sig.sigma_h), e * Math.exp(sig.sigma_h)];
+  const values = marks.map((m) => m.v).concat(band || []);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const pad = (hi - lo) * 0.06 || e * 0.01;
+  const x = (v) => (100 * (v - (lo - pad))) / (hi - lo + 2 * pad);
+  // Labels that would overlap go to the other side of the axis (above / below), closest-first.
+  const MIN_GAP = 17; // % of the ladder width a two-line label needs
+  const lastX = [-Infinity, -Infinity];
+  for (const m of [...marks].sort((a, b) => x(a.v) - x(b.v))) {
+    const px = x(m.v);
+    m.level = px - lastX[0] >= MIN_GAP ? 0 : px - lastX[1] >= MIN_GAP ? 1 : (lastX[0] <= lastX[1] ? 0 : 1);
+    lastX[m.level] = px;
+  }
+  const below = marks.some((m) => m.level === 1);
+  const bandHtml = band
+    ? `<div class="ladder-band" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%"></div>
+       <div class="ladder-band-label" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%">vaivén normal en ${horizonShort(sig.horizon_hours)} (±${esPercent(sig.sigma_h, 0)})</div>`
+    : "";
+  return `<div class="ladder${below ? " two-sided" : ""}">${bandHtml}<div class="ladder-axis"></div>${marks.map((m) => `
+    <div class="ladder-mark ${m.cls}${m.level ? " below" : ""}" style="left:${x(m.v)}%"><span>${m.label}<br>${priceText(m.v)}</span><i></i></div>`).join("")}</div>`;
+}
+
+function checkRows(sheet) {
+  const rows = [];
+  const sig = sheet.sigma || {};
+  const c = sheet.chosen || {};
+  const liq = sheet.liquidation || {};
+  const t = sig.trend_28d;
+  if (t && t.available && t.tested_pair) rows.push([t.aligned ? "ok" : "bad", `Tendencia de 28 días ${t.aligned ? "a favor" : "en contra"}`]);
+  if (sig.available) {
+    const stopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
+    const inside = sig.sl_sigma < 1;
+    let text = `Stop ${inside ? "dentro del" : "fuera del"} vaivén normal: ${esPercent(stopPct)} frente a ±${esPercent(sig.sigma_h, 0)}`;
+    if (sig.touch_24h && sig.touch_24h.sl && Number.isFinite(sig.touch_24h.sl.probability)) {
+      const n = Math.round(sig.touch_24h.sl.probability * 10);
+      text += ` · el precio llega ahí ${n < 1 ? "menos de 1" : n} de cada 10 días`;
+    }
+    rows.push([inside ? "bad" : "ok", text]);
+  }
+  if (Number.isFinite(c.risk_fraction)) {
+    const r = c.risk_fraction;
+    rows.push([r > 0.02 ? "bad" : "ok", `Riesgo ${esPercent(r)} del capital${r > 0.02 ? " (habitual 1–2 %)" : ""}`]);
+  }
+  if (Number(c.leverage) > 10) rows.push(["bad", `Apalancamiento ×${esNumber(Number(c.leverage), 0)}: el simulador permite hasta ×10`]);
+  if (liq.stop_beyond) rows.push(["bad", `Te liquidan a ${priceText(liq.price)}, antes de tu stop: pierdes el margen entero`]);
+  else if (Number.isFinite(liq.price)) rows.push(["ok", "Liquidación más allá del stop"]);
+  const ev = sheet.events;
+  for (const item of (ev && ev.available && ev.items) || []) {
+    rows.push(["warn", `${item.name}: ${madridTime(item.utc_ms)}, dentro del plazo${Number.isFinite(item.move_ratio) ? ` (movimiento ~${esNumber(item.move_ratio, 1)}× el normal)` : ""}`]);
+  }
+  const p = sheet.portfolio;
+  if (p && p.available && p.n_eff) {
+    rows.push(["warn", `Tienes ${p.same_side} posiciones ${sideName(p.side)} que se mueven juntas: si saltan todos los stops pierdes ${esUsdt(p.total_loss)} (${esPercent(p.total_share)})`]);
+  }
+  const icon = { ok: "✓", bad: "✗", warn: "!" };
+  return `<ul class="sheet-checks">${rows.map(([k, text]) => `<li class="${k}"><b>${icon[k]}</b>${escapeHtml(text)}</li>`).join("")}</ul>`;
+}
+
+function actionRows(sheet) {
+  const c = sheet.chosen || {};
+  const s = sheet.suggested || {};
+  const out = [];
+  const lev = Math.min(Math.max(Number(c.leverage) || 1, 1), 10);
+  if (Number.isFinite(s.notional) && Number.isFinite(c.risk_fraction) && Math.abs(c.risk_fraction - 0.01) > 0.002) {
+    const margin = s.notional / lev;
+    const r = c.risk_fraction;
+    const capital = Number(c.loss_usdt) / r;
+    const streak = (f) => esNumber(100 * (1 - Math.pow(1 - f, 10)), 0);
+    const loss1 = Number.isFinite(capital) ? ` (${esNumber(capital * 0.01, 2)} USDT)` : "";
+    out.push(`<div class="sheet-action"><span>Riesgo al 1 %: margen <b>${esNumber(margin, 0)} USDT</b> × ${esNumber(lev, 0)}</span>
+      <button type="button" data-sheet-margin="${margin.toFixed(2)}" data-sheet-leverage="${lev}">Aplicar</button></div>
+      <ul class="sheet-pros">
+        <li class="res">Ahora, si salta el stop pierdes ${esNumber(c.loss_usdt, 2)} USDT, el ${esNumber(100 * r, 1)} % de tu capital. Con este margen perderías el 1 %${loss1}.</li>
+        <li>✓ Mismo stop, mismo objetivo y mismo apalancamiento: solo cambia el tamaño.</li>
+        <li class="res">10 stops seguidos se llevarían el ${streak(r)} % del capital con tu tamaño y el ${streak(0.01)} % al 1 %.</li>
+      </ul>`);
+  }
+  const t = (sheet.sigma || {}).trend_28d;
+  const refs = (t && t.reference) || [];
+  const wide = refs.find((r) => r.tested);
+  if (wide && t.tested_pair) {
+    const close = new Date(Date.now() + wide.horizon_hours * 3600 * 1000).toLocaleDateString("es-ES", { timeZone: "Europe/Madrid", day: "numeric", month: "numeric" });
+    const same = sheet.side === wide.side && Math.abs(sheet.stop - wide.stop) / wide.stop < 0.01;
+    if (!same) {
+      const days = horizonDays(wide.horizon_hours);
+      const res = wide.results || [];
+      const won = res.filter((p) => p[wide.side] > 0).length;
+      const [tpN, slN, timeN, total] = wide.exits || [];
+      const byTime = total ? Math.round((100 * timeN) / total) : null;
+      const pros = [
+        "A favor de la tendencia de 28 días",
+        "Stop fuera del vaivén normal (1,5 veces el movimiento típico): no salta por ruido",
+        "Arriesga solo el 1 % del capital: aguanta rachas malas",
+      ];
+      out.push(`<div class="sheet-action"><span>Plan probado: <b>${sideName(wide.side)}</b> · stop ${priceText(wide.stop)} · objetivo ${priceText(wide.take)} · ${esNumber(wide.margin, 0)} USDT × 2 · cerrar el ${close}</span>
+        <button type="button" data-reference-index="${refs.indexOf(wide)}">Usar</button></div>
+        <ul class="sheet-pros">${pros.map((p) => `<li>✓ ${escapeHtml(p)}</li>`).join("")}
+          <li class="res">En las pruebas (${sideName(wide.side)}, por cada 1.000 USDT): ${res.map((p) => `${signedUsdt(p[wide.side])} (${p.period})`).join(" · ")}. Ganó en ${won} de ${res.length} periodos.</li>
+          ${byTime != null ? `<li class="res">Ojo: ${byTime} de cada 100 se cerraron a los ${days} días sin tocar stop ni objetivo; la ganancia viene sobre todo de ese cierre.</li>` : ""}
+        </ul>`);
+    }
+  }
+  if (!wide && Number(sheet.horizon_hours) < 168) {
+    out.push(`<div class="sheet-action"><span>A ${horizonShort(sheet.horizon_hours)} no hay plan probado; los planes probados son a 1 y 2 semanas.</span></div>`);
+  }
+  return out.length ? `<div class="sheet-actions">${out.join("")}</div>` : "";
+}
+
+// Money block: one compact table, objective vs stop, price move minus each fee (order type, rate) and funding.
+function moneyTable(sheet) {
+  const c = sheet.chosen || {};
+  const u = sheet.per_notional || {};
+  const fees = sheet.fees || {};
+  const n = Number(c.notional);
+  if (!Number.isFinite(n) || !Number.isFinite(u.move_tp)) return "";
+  const pending = sheet.entry_type === "pending";
+  const sg = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${esNumber(Math.abs(v), 2)}`;
+  const fundingKnown = sheet.funding_source === "analysis_latest_rate";
+  const funding = n * (u.funding || 0);
+  const days = sheet.horizon_hours >= 24 ? `${esNumber(sheet.horizon_hours / 24, 0)} días` : `${esNumber(sheet.horizon_hours, 0)} h`;
+  const row = (label, tp, sl, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num good">${tp}</td><td class="num bad">${sl}</td></tr>`;
+  return `<table class="sheet-money">
+    <thead><tr><th></th><th class="num">Si llega al objetivo</th><th class="num">Si salta el stop</th></tr></thead>
+    <tbody>
+      ${row("Movimiento del precio", sg(n * u.move_tp), sg(-n * u.move_sl))}
+      ${row(`Comisión de entrada <small>${pending ? `orden límite ${feeRateText(fees.maker)}` : `a mercado ${feeRateText(fees.taker)}`}</small>`, sg(-n * u.fee_entry), sg(-n * u.fee_entry))}
+      ${row(`Comisión de salida <small>objetivo: límite ${feeRateText(fees.maker)} · stop: a mercado ${feeRateText(fees.taker)}</small>`, sg(-n * u.fee_tp), sg(-n * u.fee_sl))}
+      ${row(fundingKnown ? `Funding <small>estimado si sigue abierta ${days}; ${funding < 0 ? "lo pagas" : "lo cobras"}</small>` : "Funding <small>sin dato, se cuenta 0</small>", sg(funding), sg(funding))}
+      ${row("Total neto (USDT)", sg(c.win_usdt), sg(-c.loss_usdt), "total")}
+    </tbody></table>`;
+}
+
+function renderDecisionSheet(sheet, symbol = "") {
+  const box = elements.decisionSheet;
+  if (!box) return;
+  if (!sheet || !sheet.available) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  sheet = { ...sheet, symbol: symbol || (elements.symbol && elements.symbol.value) || "" };
+  const c = sheet.chosen || {};
+  const liq = sheet.liquidation || {};
+  const sig = sheet.sigma || {};
+  const [kind, title, line] = verdictLine(sheet);
+  const tiles = liq.stop_beyond
+    ? `<div class="sheet-tile wide bad"><small>Si va en tu contra</small><strong>−${esNumber(liq.margin_lost, 2)}</strong><small>te liquidan antes del stop: pierdes el margen entero</small></div>`
+    : "";
+  const list = (items) => `<dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
+  const section = (heading, block) => (block ? `<span class="label">${escapeHtml(heading)}</span>${block.rows.length ? list(block.rows) : ""}${block.note}` : "");
+  const refs = (sig.trend_28d && sig.trend_28d.reference) || [];
+  box.innerHTML = `
+    <div class="sheet-head"><strong>${escapeHtml(symbolName(sheet.symbol))} · ${sideName(sheet.side)} · ${horizonShort(sig.horizon_hours || sheet.horizon_hours)}</strong>
+      <span>entrada ${priceText(sheet.entry)} · ${esNumber(Number(c.margin), 0)} USDT × ${esNumber(Number(c.leverage), 0)}</span></div>
+    <div class="sheet-verdict ${kind}"><strong>${title}</strong><span>${escapeHtml(line)}</span></div>
+    ${tiles ? `<div class="sheet-tiles">${tiles}</div>` : moneyTable(sheet)}
+    ${priceLadder(sheet)}
+    ${checkRows(sheet)}
+    ${marketBlock(sheet)}
+    ${actionRows(sheet)}
+    <details class="sheet-details"><summary>Detalles: tu historial, tu cartera, datos técnicos</summary>
+      ${section("Tu historial", historyRows(sheet.history))}
+      ${section("Tu cartera", portfolioRows(sheet.portfolio))}
+      ${refs.length > 1 ? `<span class="label">Otras versiones del plan probado</span>${refs.filter((r) => !r.tested).map((r) => referencePlanHtml(r, refs.indexOf(r), horizonDays(sig.horizon_hours))).join("")}` : ""}
+      ${technicalDetails(sheet)}
+    </details>`;
+  box.querySelectorAll("[data-reference-index]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const r = refs[Number(button.dataset.referenceIndex)];
+      if (!r) return;
+      applyReferencePlan(r);
+      reanalyzeFromSheet(button);
+    });
+  });
+  box.querySelectorAll("[data-sheet-margin]").forEach((button) => {
+    button.addEventListener("click", () => {
+      for (const [input, value] of [[elements.leverage, button.dataset.sheetLeverage], [elements.margin, button.dataset.sheetMargin]]) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      reanalyzeFromSheet(button);
+    });
+  });
+  box.classList.remove("hidden");
+}
+
+// Load a suggestion into the form and analyse it at once, so the sheet shows the new plan in place.
+function reanalyzeFromSheet(button) {
+  button.textContent = "Analizando…";
+  button.disabled = true;
+  window.setTimeout(() => elements.analyzeButton.click(), 50);
+}
+
+function signedUsdt2(value) {
+  return Number.isFinite(value) ? `${value > 0 ? "+" : value < 0 ? "−" : ""}${esNumber(Math.abs(value), 2)}` : "--";
+}
+
+// Hide everything the lab has not validated: direction probabilities, headline, rules, dashboard.
+function applyCleanAnalysisView(analysis) {
+  if (!CLEAN_ANALYSIS_VIEW) return;
+  // TP / SL / no-touch probabilities come from the old engine: never shown, analysed or not.
+  const probGrid = document.querySelector("#analysisResult .prob-grid");
+  if (probGrid) probGrid.style.display = "none";
+  for (const selector of ["#analysisResult .reasons-box", "#analysisResult .analysis-summary-main"]) {
+    const node = document.querySelector(selector);
+    if (node) node.style.display = analysis ? "none" : "";
+  }
+  if (!analysis) return;
+  elements.analysisHeadline.textContent = "Ficha del plan";
+  const engineLabel = document.querySelector("#analysisEngineVersion");
+  if (engineLabel) engineLabel.textContent = "Ficha v2 beta · cálculo exacto, sin predicción de dirección";
+  elements.analysisDecision.textContent = `${timeHorizonLabel(analysis.time_horizon)} · la dirección y la operación las decides tú`;
+  elements.analysisSummary.textContent = "";
+  elements.analysisHighlights.innerHTML = "";
+  elements.analysisKeypoints.innerHTML = "";
+  elements.parameterAdvice.innerHTML = "";
+  elements.analysisInterpretation.innerHTML = "";
+  elements.explainedMetrics.innerHTML = "";
+  elements.observationalRulesPanel.innerHTML = "";
+  elements.analysisReasons.innerHTML = "";
+  if (elements.analysisToggle) {
+    elements.analysisToggle.textContent = fullAnalysisOpen ? "Ocultar datos usados" : "Ver datos usados";
+  }
+}
+
 function renderAnalysisPayload(analysis, fallbackSummary = "") {
   const setProbabilityCardLabels = (tp, sl, range) => {
     if (elements.tpProbabilityLabel) elements.tpProbabilityLabel.textContent = tp;
@@ -2552,15 +3330,27 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
     elements.analysisSummary.textContent = "";
     elements.analysisHighlights.innerHTML = "";
     elements.analysisKeypoints.innerHTML = "";
+    renderDecisionSheet(null);
   elements.parameterAdvice.innerHTML = "";
   elements.analysisInterpretation.innerHTML = "";
   elements.explainedMetrics.innerHTML = "";
   elements.observationalRulesPanel.innerHTML = "";
     elements.dataSourcesBox.innerHTML = "";
     elements.analysisReasons.innerHTML = "";
+    applyCleanAnalysisView(null);
     return;
   }
 
+  if (analysis.ficha_only) {            // 14 d: only the v2 decision sheet, the old engine is not run
+    fullAnalysisOpen = false;
+    updateAnalysisFullVisibility(false);
+    renderDecisionSheet(analysis.ficha_beta, analysis.symbol);
+    elements.dataSourcesBox.innerHTML = "";
+    applyCleanAnalysisView(analysis);
+    if (elements.analysisToggle) elements.analysisToggle.classList.add("hidden");
+    return;
+  }
+  if (elements.analysisToggle && !CLEAN_ANALYSIS_VIEW) elements.analysisToggle.classList.remove("hidden");
   updateAnalysisFullVisibility(true);
   renderAnalysisEngineVersion(analysis);
   const isTpSlProbabilityEngine = [
@@ -2595,6 +3385,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
   );
   renderAnalysisHighlights(analysis);
   renderAnalysisKeypoints(analysis);
+  renderDecisionSheet(analysis.ficha_beta, analysis.symbol);
   renderParameterAdvice(analysis.parameter_advice || {});
   renderAnalysisInterpretation(analysis, analysis.explained_metrics || []);
   renderExplainedMetrics(analysis.explained_metrics || [], analysis);
@@ -2616,6 +3407,7 @@ function renderAnalysisPayload(analysis, fallbackSummary = "") {
       elements.analysisReasons.appendChild(item);
     }
   }
+  applyCleanAnalysisView(analysis);
 }
 
 function renderAnalysisInterpretation(analysis, metrics) {
@@ -3060,8 +3852,18 @@ function updateAnalysisFullVisibility(hasAnalysis = true) {
   if (!elements.analysisToggle || !elements.analysisFull) {
     return;
   }
+  if (CLEAN_ANALYSIS_VIEW) {
+    // The old engine's "data used" panel does not describe the sheet: never offer it.
+    fullAnalysisOpen = false;
+    elements.analysisToggle.classList.add("hidden");
+    elements.analysisFull.classList.add("hidden");
+    document.querySelector("#analysisResult")?.classList.remove("analysis-expanded");
+    return;
+  }
   elements.analysisToggle.classList.toggle("hidden", !hasAnalysis);
-  elements.analysisToggle.textContent = fullAnalysisOpen ? "Ocultar analisis completo" : "Ver analisis completo";
+  elements.analysisToggle.textContent = CLEAN_ANALYSIS_VIEW
+    ? (fullAnalysisOpen ? "Ocultar datos usados" : "Ver datos usados")
+    : (fullAnalysisOpen ? "Ocultar analisis completo" : "Ver analisis completo");
   elements.analysisFull.classList.toggle("hidden", !hasAnalysis || !fullAnalysisOpen);
   document.querySelector("#analysisResult")?.classList.toggle("analysis-expanded", fullAnalysisOpen);
 }
@@ -3276,7 +4078,7 @@ function observationDuration(totalSeconds) {
 
 function observationProbability(value) {
   const number = Number(value);
-  return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : "—";
+  return Number.isFinite(number) ? `${(number * 100).toFixed(1).replace(".", ",")} %` : "—";
 }
 
 function observationSignedPoints(value) {
@@ -3316,6 +4118,25 @@ function observationPath(points, valueAccessor, xFor, yFor) {
     .join(" ");
 }
 
+function observationFicha(checkpoint) {
+  return checkpoint && checkpoint.ficha && typeof checkpoint.ficha === "object" ? checkpoint.ficha : null;
+}
+
+function observationFichaVerdict(ficha) {
+  const p = Number(ficha?.tp_first_driftless);
+  const need = Number(ficha?.break_even_odds);
+  if (!ficha || !Number.isFinite(p) || !Number.isFinite(need)) return { label: "Sin lectura", className: "is-unreviewed" };
+  if (p - need > 0.03) return { label: "Mantener (mat.)", className: "is-hold" };
+  if (p - need < -0.03) return { label: "Cerrar (mat.)", className: "is-close" };
+  return { label: "Equivalentes", className: "is-watch" };
+}
+
+function observationSigmaText(ficha) {
+  const sigma = ficha?.sigma;
+  if (!sigma?.available) return sigma?.reason === "horizon_finished" ? "Plazo acabado" : "—";
+  return `${esNumber(sigma.sl_sigma, 1)} σ / ${esNumber(sigma.tp_sigma, 1)} σ`;
+}
+
 function renderObservationEvolution(checkpoints) {
   if (!elements.observationEvolutionChart) return;
   const points = Array.isArray(checkpoints) ? checkpoints : [];
@@ -3335,8 +4156,11 @@ function renderObservationEvolution(checkpoints) {
   const pnlMax = pnlValues.length ? Math.max(...pnlValues) : 0;
   const pnlSpan = Math.max(pnlMax - pnlMin, Math.max(Math.abs(pnlMin), Math.abs(pnlMax)) * 0.2, 1);
   const yPnl = (value) => pad.top + (1 - ((value - pnlMin) / pnlSpan)) * innerHeight;
-  const tpPath = observationPath(points, (item) => item.tp_probability, xFor, yPercent);
-  const slPath = observationPath(points, (item) => item.sl_probability, xFor, yPercent);
+  const fichaMode = points.some((item) => observationFicha(item));
+  const upperAccessor = fichaMode ? (item) => observationFicha(item)?.tp_first_driftless : (item) => item.tp_probability;
+  const lowerAccessor = fichaMode ? (item) => observationFicha(item)?.break_even_odds : (item) => item.sl_probability;
+  const tpPath = observationPath(points, upperAccessor, xFor, yPercent);
+  const slPath = observationPath(points, lowerAccessor, xFor, yPercent);
   const pnlPath = observationPath(points, (item) => item.unrealized_pnl, xFor, yPnl);
   const grid = [0, 0.25, 0.5, 0.75, 1].map((value) => {
     const y = yPercent(value);
@@ -3345,7 +4169,9 @@ function renderObservationEvolution(checkpoints) {
   const markers = points.map((point, index) => {
     const x = xFor(index);
     const candidate = point.stored_decision_candidate;
-    return `<circle cx="${x}" cy="${yPercent(Number(point.tp_probability) || 0)}" r="${candidate ? 5.5 : 3.5}" class="obs-point is-tp${candidate ? " is-candidate" : ""}"><title>${escapeHtml(point.checkpoint_code)} · TP ${observationProbability(point.tp_probability)}</title></circle>`;
+    const upper = upperAccessor(point);
+    const tipLabel = fichaMode ? "Objetivo antes" : "TP";
+    return `<circle cx="${x}" cy="${yPercent(Number(upper) || 0)}" r="${candidate ? 5.5 : 3.5}" class="obs-point is-tp${candidate ? " is-candidate" : ""}"><title>${escapeHtml(point.checkpoint_code)} · ${tipLabel} ${observationProbability(upper)}</title></circle>`;
   }).join("");
   const first = points[0];
   const last = points[points.length - 1];
@@ -3377,6 +4203,9 @@ function selectedObservationCheckpoint(monitor) {
 
 function renderObservationRules(monitor) {
   const checkpoints = monitor?.checkpoints || [];
+  if (elements.observationRuleLab) {
+    elements.observationRuleLab.hidden = !checkpoints.some((item) => (item.rule_signals || []).length);
+  }
   const selected = selectedObservationCheckpoint(monitor);
   if (!selected) {
     elements.observationCheckpointSelect.innerHTML = "";
@@ -3449,6 +4278,20 @@ function renderObservationTimeline(monitor) {
   }
   elements.observationTimelineRange.textContent = `${checkpoints[0].checkpoint_code} → ${checkpoints[checkpoints.length - 1].checkpoint_code}`;
   elements.observationTimeline.innerHTML = [...checkpoints].reverse().map((checkpoint) => {
+    const ficha = observationFicha(checkpoint);
+    if (ficha) {
+      const verdict = observationFichaVerdict(ficha);
+      return `
+      <button type="button" class="observation-timeline-item ${verdict.className}" data-checkpoint-number="${checkpoint.checkpoint_number}">
+        <span class="observation-timeline-dot" aria-hidden="true"></span>
+        <span class="observation-timeline-identity"><strong>${escapeHtml(checkpoint.checkpoint_code)}</strong><small>${escapeHtml(observationLocalTime(checkpoint.observed_at, true))}</small></span>
+        <span><small>Precio</small><strong>${escapeHtml(priceText(Number(checkpoint.market_price)))}</strong></span>
+        <span><small>Neto si cierras</small><strong class="${Number(ficha.net_now) >= 0 ? "positive" : "negative"}">${escapeHtml(money(Number(ficha.net_now)))}</strong></span>
+        <span><small>Objetivo antes / compensa</small><strong>${observationProbability(ficha.tp_first_driftless)} / ${observationProbability(ficha.break_even_odds)}</strong></span>
+        <span><small>Stop / objetivo</small><strong>${escapeHtml(observationSigmaText(ficha))}</strong></span>
+        <span class="observation-timeline-decision">${verdict.label}</span>
+      </button>`;
+    }
     const decision = observationDecisionMeta(checkpoint);
     const edge = Number(checkpoint.tp_probability) - Number(checkpoint.sl_probability);
     return `
@@ -3508,15 +4351,37 @@ function renderObservationMonitor(operation) {
   const advisory = monitor?.advisory || { level: "waiting", label: "Esperando controles", headline: "Aún no hay evidencia suficiente.", reasons: [] };
   const storedCount = Number(session.stored_checkpoints ?? session.stored_checkpoint_count ?? checkpoints.length);
   elements.observationKpiCount.textContent = String(storedCount);
-  elements.observationKpiCountDetail.textContent = `${Number(session.exact_cases || 0)} exactos · ${Number(session.decision_candidates || 0)} candidatos`;
+  const latestFicha = observationFicha(latest);
+  const fichaMode = Boolean(latestFicha) || !checkpoints.length;
+  elements.observationKpiCountDetail.textContent = fichaMode
+    ? "Con la ficha v2: datos del momento, sin predicción"
+    : `${Number(session.exact_cases || 0)} exactos · ${Number(session.decision_candidates || 0)} candidatos`;
   elements.observationKpiPrice.textContent = latest ? priceText(Number(latest.market_price)) : "—";
-  elements.observationKpiPnl.textContent = latest ? `P&L ${money(Number(latest.unrealized_pnl))}` : "Esperando control";
-  const currentEdge = latest ? Number(latest.tp_probability) - Number(latest.sl_probability) : null;
-  elements.observationKpiEdge.textContent = observationSignedPoints(currentEdge);
-  elements.observationKpiEdge.className = Number(currentEdge) >= 0 ? "positive" : "negative";
-  elements.observationKpiEdgeDelta.textContent = Number.isFinite(Number(advisory.edge_change))
-    ? `${observationSignedPoints(advisory.edge_change)} desde el primer control`
-    : "Sin evolución todavía";
+  elements.observationKpiPnl.textContent = !latest ? "Esperando control"
+    : latestFicha ? `Neto si cierras ${money(Number(latestFicha.net_now))}` : `P&L ${money(Number(latest.unrealized_pnl))}`;
+  if (elements.observationKpiEdgeLabel) elements.observationKpiEdgeLabel.textContent = fichaMode ? "Objetivo antes que stop" : "Ventaja TP − SL";
+  if (fichaMode) {
+    const p = Number(latestFicha?.tp_first_driftless);
+    const need = Number(latestFicha?.break_even_odds);
+    elements.observationKpiEdge.textContent = latestFicha ? observationProbability(p) : "—";
+    elements.observationKpiEdge.className = Number.isFinite(p) && Number.isFinite(need) ? (p >= need ? "positive" : "negative") : "";
+    elements.observationKpiEdgeDelta.textContent = Number.isFinite(need)
+      ? `Sin tendencia · compensa mantener desde ${observationProbability(need)}`
+      : "Esperando control";
+  } else {
+    const currentEdge = latest ? Number(latest.tp_probability) - Number(latest.sl_probability) : null;
+    elements.observationKpiEdge.textContent = observationSignedPoints(currentEdge);
+    elements.observationKpiEdge.className = Number(currentEdge) >= 0 ? "positive" : "negative";
+    elements.observationKpiEdgeDelta.textContent = Number.isFinite(Number(advisory.edge_change))
+      ? `${observationSignedPoints(advisory.edge_change)} desde el primer control`
+      : "Sin evolución todavía";
+  }
+  if (elements.observationChartTitle) {
+    elements.observationChartTitle.textContent = fichaMode ? "Objetivo antes que stop y neto si cierras" : "Probabilidades y resultado flotante (motor anterior)";
+    elements.observationChartLegend.innerHTML = fichaMode
+      ? '<span class="is-tp">Objetivo antes</span><span class="is-sl">Compensa desde</span><span class="is-pnl">Neto</span>'
+      : '<span class="is-tp">TP</span><span class="is-sl">SL</span><span class="is-pnl">P&amp;L</span>';
+  }
   elements.observationKpiRemaining.textContent = latest ? observationDuration(latest.remaining_seconds) : "—";
   elements.observationKpiNext.textContent = session.status === "active"
     ? `Próximo: ${observationLocalTime(session.next_checkpoint_due_at)}`
@@ -3614,7 +4479,7 @@ function observationSessionText(operation, session) {
     const nextDue = session.next_checkpoint_due_at
       ? new Date(session.next_checkpoint_due_at).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })
       : "en breve";
-    return `${session.session_code}: activa cada ${interval} min, ${stored} controles exactos. Proximo control ${nextDue}.`;
+    return `${session.session_code}: activa cada ${interval} min, ${stored} controles. Próximo control ${nextDue}.`;
   }
   if (session.status === "paused") {
     return `${session.session_code}: en pausa tras ${stored} controles exactos. Puedes reanudarla sin perder la numeración.`;
@@ -4321,7 +5186,11 @@ function contestOperationOutcome(operation) {
     ? "TAKE PROFIT"
     : operation.close_reason === "stop_loss"
       ? "STOP LOSS"
-      : "Cierre manual";
+      : operation.close_reason === "outcome_expired"
+        ? "Cierre por plazo"
+        : operation.close_reason === "pending_entry_expired"
+          ? "Orden no activada"
+          : "Cierre manual";
   return `${reason}${Number.isFinite(pnl) ? ` · ${money(pnl)}` : ""}`;
 }
 
@@ -5787,6 +6656,7 @@ elements.symbol.addEventListener("change", () => {
   currentPrice = null;
   currentPriceSymbol = symbol;
   currentPriceIsStale = false;
+  syncMarketEntry();
   resetHistory({ fetchLatest: false });
   updateMetrics();
   if (selectedOperationId === null) {

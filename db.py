@@ -25,6 +25,10 @@ from versioning import APP_VERSION
 
 _PG_POOL: ConnectionPool | None = None
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+RUNTIME_REQUIRED_OPERATION_COLUMNS = (
+    "gross_pnl", "fee_pnl", "funding_pnl", "cost_model_version", "cost_details_json",
+    "auto_close",
+)
 RUNTIME_SCHEMA_TABLES = (
     "users",
     "operations",
@@ -114,6 +118,21 @@ def verify_runtime_schema(db, required_tables=RUNTIME_SCHEMA_TABLES) -> None:
     if missing:
         raise RuntimeError(
             "database_schema_migration_required:" + ",".join(missing)
+        )
+    # Columns written on every close: fail at boot, not on the first TP/SL.
+    columns = db.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'operations'
+          AND column_name = ANY(?)
+        """,
+        (list(RUNTIME_REQUIRED_OPERATION_COLUMNS),),
+    ).fetchall()
+    missing_columns = sorted(set(RUNTIME_REQUIRED_OPERATION_COLUMNS) - {str(row["column_name"]) for row in columns})
+    if missing_columns:
+        raise RuntimeError(
+            "database_schema_migration_required:operations." + ",operations.".join(missing_columns)
         )
 
 
@@ -941,6 +960,15 @@ def init_db() -> None:
         ensure_column(db, "operations", "learning_outcome", "TEXT")
         ensure_column(db, "operations", "learning_summary", "TEXT")
         ensure_column(db, "operations", "exit_evidence_json", "TEXT")
+        # Realized cost breakdown (cost_model.py). final_pnl is net when cost_model_version is set;
+        # older rows keep their original gross final_pnl and NULL here.
+        ensure_column(db, "operations", "gross_pnl", "DOUBLE PRECISION")
+        ensure_column(db, "operations", "fee_pnl", "DOUBLE PRECISION")
+        ensure_column(db, "operations", "funding_pnl", "DOUBLE PRECISION")
+        ensure_column(db, "operations", "cost_model_version", "TEXT")
+        ensure_column(db, "operations", "cost_details_json", "TEXT")
+        # 1 = close at market when the chosen horizon ends (limit orders always expire by contract).
+        ensure_column(db, "operations", "auto_close", "INTEGER")
         ensure_column(db, "operations", "time_horizon", "TEXT NOT NULL DEFAULT 'intraday_short'")
         ensure_column(db, "operations", "mode", "TEXT NOT NULL DEFAULT 'training'")
         ensure_column(db, "operations", "contest_season_id", "BIGINT")
@@ -1403,10 +1431,17 @@ def ensure_market_price_precision(db: DbSession) -> None:
             )
 
 
+# Legacy repair for operations created before the client sent recommendation_id.
+# Only an analysis of the same plan made just before the operation may be linked:
+# an old analysis or one for another horizon would give the operation a wrong
+# evaluation deadline and wrong learning inputs.
+RECOMMENDATION_LINK_MAX_AGE_MINUTES = 30
+
+
 def backfill_recommendation_links(db: DbSession) -> None:
     operations = db.execute(
         """
-        SELECT id, user_id, symbol, side, created_at
+        SELECT id, user_id, symbol, side, time_horizon, created_at
         FROM operations
         WHERE id NOT IN (
             SELECT operation_id FROM recommendations WHERE operation_id IS NOT NULL
@@ -1422,14 +1457,31 @@ def backfill_recommendation_links(db: DbSession) -> None:
               AND side = ?
               AND operation_id IS NULL
               AND analysis_type = 'pre_trade'
+              AND time_horizon = ?
               AND created_at <= ?
+              AND created_at >= ?
             ORDER BY created_at DESC
             LIMIT 1
             """,
-            (operation["user_id"], operation["symbol"], operation["side"], operation["created_at"]),
+            (
+                operation["user_id"],
+                operation["symbol"],
+                operation["side"],
+                operation["time_horizon"],
+                operation["created_at"],
+                _minutes_before(operation["created_at"], RECOMMENDATION_LINK_MAX_AGE_MINUTES),
+            ),
         ).fetchone()
         if recommendation:
             db.execute(
                 "UPDATE recommendations SET operation_id = ? WHERE id = ?",
                 (operation["id"], recommendation["id"]),
             )
+
+
+def _minutes_before(value, minutes: int):
+    from datetime import datetime, timedelta, timezone
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment - timedelta(minutes=int(minutes))

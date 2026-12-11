@@ -221,7 +221,9 @@ class LimitProductionAnalysisTests(unittest.TestCase):
 
         self.assertEqual(response["recommendation_id"], 77)
         analyze.assert_called_once()
-        self.assertEqual(len(db.queries), 3)
+        # The beta decision sheet adds read-only capital lookups; the writes are unchanged.
+        self.assertEqual(len([q for q in db.queries if not q[0].lstrip().upper().startswith("SELECT")]), 3)
+        self.assertIn("ficha_beta", response)
         recommendation_query = next(
             item for item in db.queries if "INSERT INTO recommendations" in item[0]
         )

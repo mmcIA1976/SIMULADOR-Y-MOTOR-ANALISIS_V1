@@ -40,6 +40,8 @@ SESSION_EVENT_TYPES = {
 }
 CAPTURE_MODES = {"live", "reconstructed"}
 EVIDENCE_QUALITIES = {"exact", "reconstructed_partial"}
+# ficha_v2: exact market facts without an engine prediction (no recommendation).
+CHECKPOINT_QUALITIES = EVIDENCE_QUALITIES | {"ficha_v2"}
 CHECKPOINT_DECISIONS = {
     "unreviewed",
     "hold",
@@ -204,7 +206,7 @@ def ensure_operation_observation_tables(db) -> None:
             ),
             decision_candidate BOOLEAN NOT NULL DEFAULT FALSE,
             contract_quality TEXT NOT NULL CHECK(
-                contract_quality IN ('exact', 'reconstructed_partial')
+                contract_quality IN ('exact', 'reconstructed_partial', 'ficha_v2')
             ),
             formal_learning_eligible BOOLEAN NOT NULL,
             evidence_source TEXT NOT NULL,
@@ -227,7 +229,7 @@ def ensure_operation_observation_tables(db) -> None:
                 (contract_quality = 'exact'
                     AND formal_learning_eligible
                     AND recommendation_id IS NOT NULL)
-                OR (contract_quality = 'reconstructed_partial'
+                OR (contract_quality IN ('reconstructed_partial', 'ficha_v2')
                     AND NOT formal_learning_eligible
                     AND recommendation_id IS NULL)
             ),
@@ -263,7 +265,7 @@ def ensure_operation_observation_tables(db) -> None:
             absolute_profit_verdict TEXT NOT NULL,
             risk_adjusted_verdict TEXT NOT NULL,
             contract_quality TEXT NOT NULL CHECK(
-                contract_quality IN ('exact', 'reconstructed_partial')
+                contract_quality IN ('exact', 'reconstructed_partial', 'ficha_v2')
             ),
             formal_learning_eligible BOOLEAN NOT NULL,
             evaluation_json TEXT NOT NULL
@@ -1165,7 +1167,7 @@ def persist_observation_checkpoint(
     evidence_source: str = "application_live_observation",
     context: dict | None = None,
 ) -> dict:
-    if contract_quality not in EVIDENCE_QUALITIES:
+    if contract_quality not in CHECKPOINT_QUALITIES:
         raise ValueError("observation_checkpoint_quality_invalid")
     formal_learning_eligible = contract_quality == "exact"
     if formal_learning_eligible != (recommendation_id is not None):
@@ -2498,7 +2500,7 @@ def persist_exit_counterfactual(
     evaluation: dict,
     evaluated_at: datetime | str,
 ) -> dict:
-    if contract_quality not in EVIDENCE_QUALITIES:
+    if contract_quality not in CHECKPOINT_QUALITIES:
         raise ValueError("observation_exit_quality_invalid")
     evaluation_json, evaluation_bytes, evaluation_hash = _encoded_json(
         evaluation,
@@ -2996,6 +2998,7 @@ def observation_checkpoint_view(row: dict) -> dict:
             "checkpoint_trigger": context.get("checkpoint_trigger"),
             "market_price_source": context.get("market_price_source"),
         },
+        "ficha": context.get("ficha") if isinstance(context.get("ficha"), dict) else None,
     }
 
 
@@ -3004,6 +3007,9 @@ def observation_closure_advisory(
     *,
     terminal_pnl: dict[str, float] | None = None,
 ) -> dict:
+    if checkpoints and checkpoints[-1].get("ficha"):
+        from observation_ficha import closure_reading
+        return closure_reading(checkpoints)
     # Probability changes across releases are not market deterioration. Preserve
     # every stored control, but confirmations restart on the latest engine.
     comparison_engine = checkpoints[-1].get('engine_version') if checkpoints else None

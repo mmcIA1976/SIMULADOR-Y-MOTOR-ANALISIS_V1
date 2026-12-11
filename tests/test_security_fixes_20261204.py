@@ -1,5 +1,4 @@
-"""Security fixes from the 03/12/2026 audit (without the cost model): manual close price, secret,
-liquidation, login limits, market-history cache. PnL stays gross, as in production."""
+"""Fixes from the 03/12/2026 audit: manual close price, secret, liquidation, limits, cache."""
 import json
 import unittest
 from contextlib import contextmanager
@@ -51,6 +50,7 @@ class ManualCloseTests(unittest.TestCase):
             mock.patch.object(app, "persist_limit_closure_event"),
             mock.patch.object(app, "sync_user_cash_balance", return_value={"training": {"cash_balance": 1000.0}}),
             mock.patch.object(app, "record_wallet_event"),
+            mock.patch.object(app, "_funding_history_loader", return_value=[]),
         ]
         for p in patches: p.start()
         try:
@@ -62,15 +62,17 @@ class ManualCloseTests(unittest.TestCase):
     def test_client_price_is_ignored_and_worker_price_sets_pnl(self):
         result, params = self.run_close(client_price=1_000_000.0, worker_price=102.0)
         self.assertEqual(params[1], 102.0)                       # close_price stored
-        # Gross PnL (no cost model in this release) from the worker price, not the client's 1e6.
-        self.assertAlmostEqual(result["final_pnl"], 1.0, places=6)
+        # Net of Hyperliquid taker fees on entry (50 * 0.00045) and exit (51 * 0.00045), from the worker price, not 1e6.
+        self.assertAlmostEqual(result["final_pnl"], 1.0 - 50 * 0.00045 - 51 * 0.00045, places=4)
         evidence = json.loads(params[8])
+        costs = json.loads(params[13])
+        self.assertEqual((costs["gross_pnl"], costs["entry_role"], costs["exit_role"]), (1.0, "taker", "taker"))
         self.assertEqual(evidence["client_reported_price"], 1_000_000.0)
         self.assertEqual(evidence["source"], "worker_market_price_manual_close")
 
     def test_close_price_is_optional_for_clients(self):
         result, params = self.run_close(client_price=None, worker_price=98.0)
-        self.assertAlmostEqual(result["final_pnl"], -1.0, places=6)
+        self.assertAlmostEqual(result["final_pnl"], -1.0 - 50 * 0.00045 - 49 * 0.00045, places=4)
 
 
 class SecretTests(unittest.TestCase):

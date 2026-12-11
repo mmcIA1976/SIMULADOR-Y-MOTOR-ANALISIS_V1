@@ -251,7 +251,8 @@ class LimitLifecycleRuntimeTests(unittest.TestCase):
                 entry_type TEXT, entry_order_type TEXT, trigger_condition TEXT,
                 closed_at TEXT, close_price REAL, close_reason TEXT, final_pnl REAL,
                 observation_status TEXT, observation_until TEXT, closing_note TEXT,
-                learning_outcome TEXT, learning_summary TEXT, exit_evidence_json TEXT
+                learning_outcome TEXT, learning_summary TEXT, exit_evidence_json TEXT,
+                gross_pnl REAL, fee_pnl REAL, funding_pnl REAL, cost_model_version TEXT, cost_details_json TEXT
             );
             CREATE TABLE recommendations (
                 id INTEGER PRIMARY KEY, operation_id INTEGER, analysis_json TEXT,

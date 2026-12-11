@@ -210,6 +210,7 @@ class ScannerRecoveryTests(unittest.TestCase):
 
     def tearDown(self):
         self.fixture.tearDown()
+        self.fixture.doCleanups()          # stop the fixture's patches (legacy wait policy)
 
     def scan_recovery(self, on_wait=None, *, always_deferred=False, interrupt=False):
         original = contest._confirm_selected_candidate

@@ -27,7 +27,7 @@ def operation_db():
             time_horizon TEXT, entry REAL, margin REAL, leverage REAL,
             stop_loss REAL, take_profit REAL, status TEXT, started_at TEXT,
             mode TEXT, contest_season_id INTEGER, entry_type TEXT,
-            requested_entry REAL, trigger_condition TEXT, entry_order_type TEXT
+            requested_entry REAL, trigger_condition TEXT, entry_order_type TEXT, auto_close INTEGER
         );
         CREATE TABLE price_ticks (
             operation_id INTEGER, symbol TEXT, price REAL, source TEXT,

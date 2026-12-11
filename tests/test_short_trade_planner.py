@@ -338,7 +338,7 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(confirmation.compact_payload(failed)["proposal_plan"], previous["proposal_plan"])
 
     def test_actual_production_engine_retains_support_guard_without_extra_downloads(self):
-        from sequential_production_analysis import analyze_trade
+        from sequential_production_analysis import ENGINE_VERSION, analyze_trade
         data, at = material()
         downloads = []
         def loader(symbol, interval, limit, start_time_ms, end_time_ms):
@@ -354,7 +354,7 @@ class PlannerTests(unittest.TestCase):
         self.assertIn(rows[0].analysis_status, {"evaluated", "blocked"}, rows[0].rejection_code)
         if rows[0].analysis_status == "evaluated":
             self.assertAlmostEqual(rows[0].tp_probability + rows[0].sl_probability + rows[0].unresolved_probability, 1.)
-            self.assertEqual(rows[0].analysis_result["engine_version"], contest.EMPIRICAL_ENGINE_VERSION)
+            self.assertEqual(rows[0].analysis_result["engine_version"], ENGINE_VERSION)  # the runner given (v0.11), not the global release
         else:
             self.assertTrue(rows[0].rejection_code.startswith("context_outside_historical_support:"), rows[0].rejection_code)
             self.assertIsNone(rows[0].tp_probability)

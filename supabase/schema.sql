@@ -41,7 +41,12 @@ CREATE TABLE IF NOT EXISTS operations (
     learning_summary TEXT,
     exit_evidence_json TEXT,
     mode TEXT NOT NULL DEFAULT 'training',
-    contest_season_id BIGINT
+    contest_season_id BIGINT,
+    gross_pnl DOUBLE PRECISION,
+    fee_pnl DOUBLE PRECISION,
+    funding_pnl DOUBLE PRECISION,
+    cost_model_version TEXT,
+    cost_details_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS recommendations (

@@ -1,6 +1,9 @@
 """Exercise the real creation SQL and compact LIMIT persistence, without network."""
 from __future__ import annotations
 
+import os
+from unittest import mock
+
 import json
 import sqlite3
 import unittest
@@ -94,6 +97,8 @@ def seed_analysis(db, *, side="long", analysis_type="pre_trade_limit", **overrid
     return app.CreateOperationPayload(**proposal.__dict__, recommendation_id=20, mode="training")
 
 
+# Legacy LIMIT learning persistence: only runs with the learning engine switched on (paused since 11/12/2026).
+@mock.patch.dict(os.environ, {"LEARNING_ENABLED": "1"})
 class LimitOperationCreationTests(unittest.TestCase):
     def test_limit_creation_links_real_analysis_and_one_compact_placement(self):
         for side in ("long", "short"):

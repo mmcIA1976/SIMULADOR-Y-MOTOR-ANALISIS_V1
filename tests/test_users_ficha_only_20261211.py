@@ -39,7 +39,19 @@ class UsersFichaOnlyTests(unittest.TestCase):
     def test_limit_order_no_longer_requires_the_two_stage_recommendation(self):
         source = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertNotIn("La orden LIMIT necesita su analisis previo", source)
-        self.assertIn('if entry_type == "pending" and recommendation is not None:', source)
+        self.assertIn('if entry_type == "pending" and recommendation is not None and learning_enabled():', source)
+
+    def test_learning_is_paused_by_default(self):
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("LEARNING_ENABLED", None)
+            self.assertFalse(app.learning_enabled())
+            with mock.patch.object(app, "refresh_learning_conclusions_with_db", side_effect=AssertionError), \
+                    mock.patch.object(app, "refresh_learning_evaluations_with_db", side_effect=AssertionError):
+                self.assertEqual(app.refresh_learning_conclusions(object()), [])
+                self.assertEqual(app.refresh_learning_evaluations(object()), [])
+        with mock.patch.dict("os.environ", {"LEARNING_ENABLED": "1"}):
+            self.assertTrue(app.learning_enabled())
 
     def test_runtime_engine_badge_is_gone(self):
         html = (ROOT / "index.html").read_text(encoding="utf-8")

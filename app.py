@@ -190,6 +190,16 @@ AVATAR_MIME_TO_EXT = {
     "image/webp": "webp",
 }
 VALID_OPERATION_MODES = {"training", "contest"}
+
+
+def learning_enabled() -> bool:
+    """Learning engine switch (paused by user decision 11/12/2026, as it was before).
+
+    Off unless LEARNING_ENABLED is 1/true/yes/on: no learning conclusions, evaluations, observational
+    learning cases or LIMIT learning placements are written after closes. Nothing is deleted and the
+    engine used by the bots never reads these tables, so turning it back on needs no code change.
+    """
+    return (os.environ.get("LEARNING_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
 VALID_TIME_HORIZONS = {"intraday_short", "intraday_wide", "short_swing", "swing_14d"}
 # Users are analysed only with the decision sheet at every horizon: the lab.4 engine is no longer run for
 # them (it stays on the server only for the bots) and nothing is stored for its learning.
@@ -2041,6 +2051,8 @@ def finalize_due_observations_with_db(db) -> list[dict]:
 
 
 def refresh_learning_conclusions(existing_db=None) -> list[dict]:
+    if not learning_enabled():
+        return []
     if existing_db is not None:
         return refresh_learning_conclusions_with_db(existing_db)
     with connect() as db:
@@ -2119,6 +2131,8 @@ def refresh_learning_conclusions_with_db(db) -> list[dict]:
 
 
 def refresh_learning_evaluations(existing_db=None) -> list[dict]:
+    if not learning_enabled():
+        return []
     if existing_db is not None:
         return refresh_learning_evaluations_with_db(existing_db)
     with connect() as db:
@@ -6740,7 +6754,7 @@ def create_operation(payload: CreateOperationPayload, session_token: str | None 
             )
         # LIMIT orders analysed with the decision sheet carry no lab.4 two-stage recommendation; only the
         # legacy ones that do are recorded for the (paused) LIMIT learning.
-        if entry_type == "pending" and recommendation is not None:
+        if entry_type == "pending" and recommendation is not None and learning_enabled():
             try:
                 persist_selected_limit_placement(
                     db,

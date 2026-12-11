@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import copy
+import os
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from observation_numeric_evolution import (
@@ -293,6 +295,8 @@ class StoreTests(unittest.TestCase):
             persist_evolution(self.FakeDb(),{**op,"status":"OPEN"},rows)
 
 
+# Legacy observation monitor API: removed 11/12/2026, exercised with the switch on.
+@mock.patch.dict(os.environ, {"OBSERVATION_MONITOR_ENABLED": "1"})
 class ApiTests(unittest.TestCase):
     def test_explicit_repair_preserves_controls(self):
         from contextlib import nullcontext

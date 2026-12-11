@@ -1568,10 +1568,10 @@ function getOperationVisualStatus(operation) {
     return { label: `CIERRE POR PLAZO #${operation.id}`, headline: `Operacion #${operation.id} cerrada automaticamente al terminar el plazo con ${word}`, htmlHeadline: `Operacion #${operation.id} cerrada automaticamente al terminar el plazo con <span class="${cls}">${word}</span>`, className: isProfit ? "state-target" : "state-closed", result: "Cierre automatico por plazo, sin tocar TP ni SL" };
   }
   if (operation.close_reason === "take_partial" || (operation.close_reason === "manual" && isProfit)) {
-    return { label: `GANANCIA MANUAL #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario en ganancias antes de alcanzar TAKE PROFIT`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario en <span class="keyword-profit">ganancias</span> antes de alcanzar <span class="keyword-profit">TAKE PROFIT</span>`, className: "state-target", result: "Toma de ganancias manual pendiente de comparar con el plan" };
+    return { label: `GANANCIA MANUAL #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario en ganancias antes de alcanzar TAKE PROFIT`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario en <span class="keyword-profit">ganancias</span> antes de alcanzar <span class="keyword-profit">TAKE PROFIT</span>`, className: "state-target", result: "Toma de ganancias manual" };
   }
   if (operation.close_reason === "cut_loss" || operation.close_reason === "emotion" || (operation.close_reason === "manual" && isLoss)) {
-    return { label: `PERDIDA MANUAL #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario en perdidas antes de alcanzar STOP LOSS`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario en <span class="keyword-loss">perdidas</span> antes de alcanzar <span class="keyword-loss">STOP LOSS</span>`, className: "state-observing", result: "Corte manual de perdida pendiente de comparar con el plan" };
+    return { label: `PERDIDA MANUAL #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario en perdidas antes de alcanzar STOP LOSS`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario en <span class="keyword-loss">perdidas</span> antes de alcanzar <span class="keyword-loss">STOP LOSS</span>`, className: "state-observing", result: "Corte manual de perdida" };
   }
   if (operation.close_reason === "invalidated") {
     return { label: `SETUP INVALIDADO #${operation.id}`, headline: `Operacion #${operation.id} cerrada por usuario porque el setup fue invalidado`, htmlHeadline: `Operacion #${operation.id} cerrada por usuario porque el setup fue invalidado`, className: "state-observing", result: "Cierre manual por invalidacion del plan" };
@@ -4502,7 +4502,11 @@ function observationSessionText(operation, session) {
   return `${session.session_code}: finalizada al cerrar la operación; ${stored} controles exactos registrados.`;
 }
 
+// Observation monitors removed 11/12/2026 (user decision): never shown, never requested.
+const OBSERVATION_MONITOR_ENABLED = false;
+
 function canManageOperationObservations() {
+  if (!OBSERVATION_MONITOR_ENABLED) return false;
   return String(currentUser?.username || "").trim().toLowerCase()
     === OBSERVATION_OPERATOR_USERNAME;
 }

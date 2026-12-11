@@ -192,6 +192,15 @@ AVATAR_MIME_TO_EXT = {
 VALID_OPERATION_MODES = {"training", "contest"}
 
 
+def observation_monitor_enabled() -> bool:
+    """Observation monitors (rule monitor and ficha v2 monitor) removed by user decision 11/12/2026.
+
+    They did not improve the close decision. Off unless OBSERVATION_MONITOR_ENABLED is 1/true/yes/on;
+    stored sessions and checkpoints are kept untouched.
+    """
+    return (os.environ.get("OBSERVATION_MONITOR_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def learning_enabled() -> bool:
     """Learning engine switch (paused by user decision 11/12/2026, as it was before).
 
@@ -6173,6 +6182,12 @@ def _observation_operation(db, operation_id: int, user_id: int) -> dict:
     return operation
 
 
+def require_observation_monitor() -> None:
+    """Starting, changing or recording observation controls is closed; stored reports stay readable."""
+    if not observation_monitor_enabled():
+        raise HTTPException(status_code=410, detail="El monitor de observación ya no está disponible")
+
+
 def require_observation_operator(user: dict) -> None:
     username = str(user.get("username") or "").strip().lower()
     if username != OBSERVATION_OPERATOR_USERNAME:
@@ -6223,6 +6238,7 @@ def start_operation_observation_session(
 ) -> dict:
     user = current_user(session_token)
     require_observation_operator(user)
+    require_observation_monitor()
     try:
         interval = observation_interval_minutes(
             payload.planned_interval_minutes if payload is not None else 20
@@ -6284,6 +6300,7 @@ def change_operation_observation_interval(
 ) -> dict:
     user = current_user(session_token)
     require_observation_operator(user)
+    require_observation_monitor()
     try:
         interval = observation_interval_minutes(payload.planned_interval_minutes)
     except ValueError as exc:
@@ -6340,6 +6357,7 @@ def change_operation_observation_state(
 ) -> dict:
     user = current_user(session_token)
     require_observation_operator(user)
+    require_observation_monitor()
     action = str(payload.action or "").strip().lower()
     if action not in {"pause", "resume", "stop"}:
         raise HTTPException(
@@ -6417,6 +6435,7 @@ def repair_operation_observation_rule_evolution(
     from observation_evolution_store import persisted_status, load_episode, persist_evolution
     user = current_user(session_token)
     require_observation_operator(user)
+    require_observation_monitor()
     with connect() as db:
         operation = _observation_operation(db, operation_id, int(user['id']))
         if operation['status'] != 'CLOSED':
@@ -6587,6 +6606,7 @@ def analyze_operation_observation_checkpoint(
     """Run an immediate control; the UI uses the automatic worker schedule."""
     user = current_user(session_token)
     require_observation_operator(user)
+    require_observation_monitor()
     return record_operation_observation_checkpoint(
         operation_id,
         expected_user_id=int(user["id"]),
@@ -7232,17 +7252,14 @@ def close_operation(
     with connect() as db:
         limit_context = load_limit_operation_context(db, operation)
         closed_at = datetime.now(timezone.utc).isoformat()
-        observation_until = operation_evaluation_expires_at(
-            db,
-            operation,
-            limit_context,
-        ).isoformat()
+        # No post-close observation since 11/12/2026: it only compared the close with the plan for learning.
+        observation_until = None
         pnl, costs = realized_close(operation, close_price, "manual", closed_at)
         update_cursor = db.execute(
             """
             UPDATE operations
             SET status = 'CLOSED', closed_at = ?, close_price = ?, close_reason = ?,
-                final_pnl = ?, observation_until = ?, observation_status = 'OBSERVING',
+                final_pnl = ?, observation_until = ?, observation_status = 'MANUAL_CLOSED',
                 post_emotion = ?, plan_followed = ?, closing_note = ?,
                 learning_outcome = NULL, learning_summary = NULL, exit_evidence_json = ?,
                 gross_pnl = ?, fee_pnl = ?, funding_pnl = ?, cost_model_version = ?, cost_details_json = ?

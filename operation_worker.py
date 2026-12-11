@@ -18,6 +18,7 @@ from app import (
     ensure_current_contest_season,
     expire_due_pending_limit_operations,
     finalize_due_observations,
+    observation_monitor_enabled,
     get_operation_klines_1m,
     record_operation_observation_checkpoint,
     refresh_learning_conclusions,
@@ -826,7 +827,8 @@ def run_forever(settings: WorkerSettings | None = None) -> None:
             daemon=True,
         )
         autonomous_thread.start()
-    if not settings.dry_run:
+    # Observation monitors removed 11/12/2026: the scheduler only runs if explicitly re-enabled.
+    if not settings.dry_run and observation_monitor_enabled():
         observation_thread = threading.Thread(
             target=run_observation_scheduler_loop,
             args=(stop_event, settings, state),
@@ -834,6 +836,8 @@ def run_forever(settings: WorkerSettings | None = None) -> None:
             daemon=True,
         )
         observation_thread.start()
+    else:
+        state.observation_scheduler_status = "disabled"
     try:
         while not stop_event.is_set():
             cycle_started = time.monotonic()

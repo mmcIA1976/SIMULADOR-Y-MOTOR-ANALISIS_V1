@@ -53,6 +53,25 @@ class UsersFichaOnlyTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"LEARNING_ENABLED": "1"}):
             self.assertTrue(app.learning_enabled())
 
+    def test_observation_monitors_are_removed(self):
+        import os
+        with mock.patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("OBSERVATION_MONITOR_ENABLED", None)
+            self.assertFalse(app.observation_monitor_enabled())
+            with self.assertRaises(app.HTTPException) as error:
+                app.require_observation_monitor()
+            self.assertEqual(error.exception.status_code, 410)
+        js = (ROOT / "app.js").read_text(encoding="utf-8")
+        self.assertIn("const OBSERVATION_MONITOR_ENABLED = false;", js)
+        self.assertIn("if (!OBSERVATION_MONITOR_ENABLED) return false;", js)
+        worker = (ROOT / "operation_worker.py").read_text(encoding="utf-8")
+        self.assertIn("if not settings.dry_run and observation_monitor_enabled():", worker)
+
+    def test_manual_close_has_no_post_close_observation(self):
+        source = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("observation_status = 'MANUAL_CLOSED'", source)
+        self.assertNotIn("final_pnl = ?, observation_until = ?, observation_status = 'OBSERVING',", source)
+
     def test_runtime_engine_badge_is_gone(self):
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("runtimeEngineBadge", html)

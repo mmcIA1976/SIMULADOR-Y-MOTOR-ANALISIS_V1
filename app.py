@@ -113,6 +113,7 @@ from operation_observation_learning import (
 from predictive_rule_library import rule_metadata
 from security import create_token, hash_password, is_production, read_token, require_safe_secret, verify_password
 from cost_model import realized_costs, stop_fill_price
+from cost_model import active_profile as cost_model_active_profile, entry_role as cost_entry_role, exit_role as cost_exit_role
 from decision_sheet import HORIZON_HOURS as DECISION_SHEET_HOURS, build as build_decision_sheet
 import ficha_contexto
 import ficha_sigma
@@ -7930,6 +7931,138 @@ def apply_contest_unrealized_to_portfolio(
     portfolio["estimated_equity"] = round(float(portfolio.get("total_equity_without_unrealized") or 0) + unrealized_pnl, 4)
 
 
+def _cost_scenario(operation: dict, price: float, close_reason: str) -> dict:
+    costs = realized_costs(operation, price, close_reason)
+    return {
+        "price": round(float(price), 8),
+        "gross_pnl": costs["gross_pnl"],
+        "fee_entry": costs["fee_entry"],
+        "fee_exit": costs["fee_exit"],
+        "net_pnl": costs["net_pnl"],
+    }
+
+
+def contest_operation_cost_view(operation: dict, live_price: float | None) -> dict:
+    """Fees, chosen close and net result for the contest operation card (no probabilities)."""
+    status = str(operation.get("status") or "").upper()
+    _, profile = cost_model_active_profile()
+    view: dict = {
+        "entry_role": cost_entry_role(operation),
+        "maker_rate": profile["maker"],
+        "taker_rate": profile["taker"],
+        "venue": profile["venue"],
+        "auto_close": bool(operation.get("auto_close")),
+        "auto_close_at": None,
+    }
+    expiry = auto_close_expires_at(operation)
+    if expiry is not None:
+        view["auto_close_at"] = expiry.isoformat()
+    try:
+        entry = float(operation.get("entry") or operation.get("requested_entry"))
+        priced = dict(operation, entry=entry)
+        if status in ("OPEN", "PENDING_ENTRY"):
+            view["at_tp"] = _cost_scenario(priced, float(operation["take_profit"]), "take_profit")
+            view["at_sl"] = _cost_scenario(priced, float(operation["stop_loss"]), "stop_loss")
+        if status == "OPEN" and live_price:
+            view["now"] = _cost_scenario(priced, float(live_price), "manual")
+    except (TypeError, ValueError, KeyError):
+        pass
+    if status == "CLOSED":
+        if operation.get("cost_model_version"):
+            fee_total = float(operation.get("fee_pnl") or 0)
+            view["closed"] = {
+                "gross_pnl": operation.get("gross_pnl"),
+                "fee_pnl": fee_total,
+                "funding_pnl": operation.get("funding_pnl"),
+                "net_pnl": operation.get("final_pnl"),
+                "exit_role": cost_exit_role(operation.get("close_reason")),
+            }
+        else:
+            view["closed"] = {"legacy": True, "net_pnl": operation.get("final_pnl")}
+    return view
+
+
+EVOLUTION_CACHE: dict[int, tuple[float, dict]] = {}
+EVOLUTION_CACHE_SECONDS = 60
+
+
+def operation_evolution_points(operation: dict, klines: list, start_ms: int | None = None) -> dict:
+    side = str(operation["side"]).lower()
+    points = []
+    best = worst = None
+    for kline in klines:
+        close = float(kline[4])
+        if start_ms is None or int(kline[0]) >= start_ms:
+            # the candle that contains the entry also holds pre-entry prices: no extremes from it
+            high, low = float(kline[2]), float(kline[3])
+            favorable = low if side == "short" else high
+            adverse = high if side == "short" else low
+            fav_pnl = realized_costs(operation, favorable, "manual")["net_pnl"]
+            adv_pnl = realized_costs(operation, adverse, "manual")["net_pnl"]
+            best = fav_pnl if best is None else max(best, fav_pnl)
+            worst = adv_pnl if worst is None else min(worst, adv_pnl)
+        scenario = realized_costs(operation, close, "manual")
+        points.append({
+            "t": int(kline[6]),
+            "price": close,
+            "gross_pnl": scenario["gross_pnl"],
+            "net_pnl": scenario["net_pnl"],
+        })
+    return {
+        "points": points,
+        "max_favorable_net": round(best, 4) if best is not None else None,
+        "max_adverse_net": round(worst, 4) if worst is not None else None,
+    }
+
+
+@app.get("/api/contest/operations/{operation_id}/evolution")
+def contest_operation_evolution(
+    operation_id: int,
+    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict:
+    current_user(session_token)
+    cached = EVOLUTION_CACHE.get(operation_id)
+    if cached and time.time() - cached[0] < EVOLUTION_CACHE_SECONDS:
+        return cached[1]
+    with connect() as db:
+        row = db.execute(
+            f"SELECT {ACTIVE_OPERATION_COLUMNS} FROM operations WHERE id = ? AND mode = 'contest'",
+            (operation_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Operacion no encontrada")
+    operation = row_to_dict(row)
+    status = str(operation.get("status") or "").upper()
+    result = {"operation_id": operation_id, "status": status, "interval": None, "points": [],
+              "max_favorable_net": None, "max_adverse_net": None}
+    if status == "PENDING_ENTRY" or (operation.get("entry_type") == "pending" and not operation.get("triggered_at")):
+        return result
+    start_raw = operation.get("triggered_at") or operation.get("started_at") or operation.get("created_at")
+    start_ms = operation_start_time_ms(dict(operation, started_at=start_raw))
+    end_ms = _iso_to_ms(operation["closed_at"]) if status == "CLOSED" and operation.get("closed_at") else None
+    if end_ms is None:
+        end_ms = int(time.time() * 1000)
+    span_ms = max(end_ms - start_ms, 60_000)
+    if span_ms <= 6 * 3_600_000:
+        interval, step = "5m", 300_000
+    elif span_ms <= 20 * 86_400_000:
+        interval, step = "1h", 3_600_000
+    else:
+        interval, step = "6h", 21_600_000
+    aligned_start = start_ms - start_ms % step
+    limit = min(max(int((end_ms - aligned_start) // step) + 2, 2), 500)
+    try:
+        klines = market_data.get_klines(operation["symbol"], interval, limit, start_time_ms=aligned_start, end_time_ms=end_ms)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo cargar la evolucion: {exc}") from exc
+    result.update(operation_evolution_points(operation, klines or [], start_ms))
+    result["interval"] = interval
+    result["start_ms"] = start_ms
+    result["end_ms"] = end_ms
+    EVOLUTION_CACHE[operation_id] = (time.time(), result)
+    return result
+
+
 def contest_leaderboard(
     db,
     season_id: int,
@@ -8006,19 +8139,13 @@ def contest_leaderboard(
             o.requested_entry,
             o.trigger_condition,
             o.entry_order_type,
-            r.id AS recommendation_id,
-            r.tp_probability AS recommendation_tp_probability,
-            r.sl_probability AS recommendation_sl_probability,
-            r.range_probability AS recommendation_range_probability,
-            r.created_at AS recommendation_created_at
+            o.started_at,
+            o.auto_close,
+            o.gross_pnl,
+            o.fee_pnl,
+            o.funding_pnl,
+            o.cost_model_version
         FROM operations o
-        LEFT JOIN recommendations r ON r.id = (
-            SELECT r2.id
-            FROM recommendations r2
-            WHERE r2.operation_id = o.id
-            ORDER BY r2.created_at DESC
-            LIMIT 1
-        )
         WHERE o.mode = 'contest'
           AND o.contest_season_id = ?
         ORDER BY
@@ -8030,10 +8157,6 @@ def contest_leaderboard(
     operations_by_user: dict[int, list[dict]] = {}
     for operation_row in operation_rows:
         operation = row_to_dict(operation_row)
-        for cause in ("tp", "sl", "range"):
-            operation[f"recommendation_{cause}_probability"] = (
-                recommendation_probability_value(operation, cause)
-            )
         for key, value in list(operation.items()):
             if isinstance(value, datetime):
                 operation[key] = value.isoformat()
@@ -8054,6 +8177,9 @@ def contest_leaderboard(
         for operation in operations:
             if str(operation.get("status") or "").upper() == "OPEN":
                 operation["unrealized_pnl"] = unrealized_by_operation.get(int(operation["id"]))
+            operation["cost_view"] = contest_operation_cost_view(
+                operation, prices.get(str(operation.get("symbol") or "").upper())
+            )
 
     leaderboard = []
     for row in rows:

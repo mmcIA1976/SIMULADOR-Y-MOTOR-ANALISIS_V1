@@ -5210,14 +5210,6 @@ function contestOperationOutcome(operation) {
   return `${reason}${Number.isFinite(pnl) ? ` · ${money(pnl)}` : ""}`;
 }
 
-function contestAnalysisProbabilities(operation) {
-  const probability = (cause) => {
-    const raw = operation[`recommendation_${cause}_probability`];
-    return raw === null || raw === undefined ? "--" : percent(Number(raw));
-  };
-  return `TP ${probability("tp")} · SL ${probability("sl")} · sin toque ${probability("range")}`;
-}
-
 function formatWorkerSignalAge(totalSeconds) {
   if (!Number.isFinite(totalSeconds)) {
     return "sin señal registrada";
@@ -5327,8 +5319,15 @@ function renderContestOperationModalContent(operation, row) {
   const duration = contestDurationInfo(operation);
   const requestedEntry = Number(operation.requested_entry ?? operation.entry);
   const closePrice = Number(operation.close_price);
-  const resultValue = Number(operation.final_pnl ?? operation.unrealized_pnl);
+  const costView = operation.cost_view || {};
+  const netNow = Number(costView.now?.net_pnl);
+  const resultValue = status === "OPEN" && Number.isFinite(netNow)
+    ? netNow
+    : Number(operation.final_pnl ?? operation.unrealized_pnl);
   const resultClass = !Number.isFinite(resultValue) || resultValue >= 0 ? "positive" : "negative";
+  const headline = status === "OPEN" && Number.isFinite(netNow)
+    ? `Neto si cerraras ahora ${money(netNow)}`
+    : contestOperationOutcome(operation);
   return `
     <header class="contest-operation-modal-head">
       <div>
@@ -5336,12 +5335,9 @@ function renderContestOperationModalContent(operation, row) {
         <strong id="contestOperationModalTitle">#${escapeHtml(operation.id)} ${escapeHtml(symbol)} ${escapeHtml(sideLabel)}</strong>
         <small>${escapeHtml(operationStatusShortLabel(operation))}</small>
       </div>
-      <b class="${resultClass}">${escapeHtml(contestOperationOutcome(operation))}</b>
+      <b class="${resultClass}">${escapeHtml(headline)}</b>
     </header>
-    <section class="contest-operation-probability">
-      <span>Probabilidades previas del analisis</span>
-      <strong>${contestAnalysisProbabilities(operation)}</strong>
-    </section>
+    ${renderContestCloseChoice(operation, costView)}
     <div class="contest-operation-grid">
       <article><span>${escapeHtml(startLabel)}</span><strong>${escapeHtml(formatContestDateTime(operation.triggered_at || operation.created_at))}</strong></article>
       ${status === "CLOSED" ? `<article><span>Cierre</span><strong>${escapeHtml(formatContestDateTime(operation.closed_at))}</strong></article>` : ""}
@@ -5353,11 +5349,173 @@ function renderContestOperationModalContent(operation, row) {
       ${status === "CLOSED" && Number.isFinite(closePrice) ? `<article><span>Precio cierre</span><strong>${priceText(closePrice)}</strong></article>` : ""}
       <article><span>Take profit</span><strong>${priceText(Number(operation.take_profit))}</strong></article>
       <article><span>Stop loss</span><strong>${priceText(Number(operation.stop_loss))}</strong></article>
-      <article><span>Margen</span><strong>${money(Number(operation.margin))}</strong></article>
-      <article><span>Apalancamiento</span><strong>x${Number(operation.leverage || 0).toFixed(0)}</strong></article>
-      <article><span>Exposicion</span><strong>${money(Number(operation.margin) * Number(operation.leverage))}</strong></article>
+      <article><span>Margen · apalancamiento</span><strong>${money(Number(operation.margin))} · x${Number(operation.leverage || 0).toFixed(0)}</strong></article>
     </div>
+    ${renderContestCostTable(operation, costView)}
+    <section class="contest-operation-section contest-operation-evolution" data-evolution-for="${escapeHtml(operation.id)}">
+      <h3>Evolucion desde la apertura</h3>
+      <p class="contest-operation-note">Cargando...</p>
+    </section>
   `;
+}
+
+function feeRateText(rate) {
+  return `${(Number(rate) * 100).toLocaleString("es-ES", { maximumFractionDigits: 3 })} %`;
+}
+
+function signedMoney(value) {
+  if (!Number.isFinite(value)) {
+    return "--";
+  }
+  return value > 0 ? `+${money(value)}` : money(value);
+}
+
+function renderContestCloseChoice(operation, costView) {
+  const status = String(operation.status || "").toUpperCase();
+  let text;
+  if (status === "CLOSED") {
+    const reason = {
+      take_profit: "Se cerro al tocar el take profit.",
+      stop_loss: "Se cerro al tocar el stop loss.",
+      outcome_expired: "Se cerro automaticamente al acabar el plazo elegido.",
+      pending_entry_expired: "La orden pendiente caduco sin activarse.",
+    }[operation.close_reason] || "La cerro el usuario a mano.";
+    text = `${reason} Cierre elegido: ${costView.auto_close ? "automatico al acabar el plazo" : "sin cierre automatico"}.`;
+  } else if (costView.auto_close) {
+    const when = costView.auto_close_at ? formatContestDateTime(costView.auto_close_at) : "al acabar el plazo";
+    text = `Cierre automatico el ${when} si antes no toca el TP o el SL.`;
+  } else {
+    text = "Sin cierre automatico: sigue abierta hasta tocar el TP, el SL o cerrarla a mano.";
+  }
+  return `<section class="contest-operation-close-choice"><span>Cierre elegido</span><strong>${escapeHtml(text)}</strong></section>`;
+}
+
+function renderContestCostTable(operation, costView) {
+  const status = String(operation.status || "").toUpperCase();
+  const entryRole = costView.entry_role === "maker" ? "maker" : "taker";
+  const entryRate = entryRole === "maker" ? costView.maker_rate : costView.taker_rate;
+  const rates = `Comisiones tipo Hyperliquid: entrada ${entryRole} ${feeRateText(entryRate)}; salida en TP maker ${feeRateText(costView.maker_rate)}, en SL o a mano taker ${feeRateText(costView.taker_rate)}.`;
+  if (status === "CLOSED") {
+    const closed = costView.closed || {};
+    if (closed.legacy) {
+      return `
+        <section class="contest-operation-section">
+          <h3>Resultado</h3>
+          <p class="contest-operation-note">Neto ${signedMoney(Number(closed.net_pnl))}. Se cerro antes del modelo de comisiones: no hay desglose guardado.</p>
+        </section>`;
+    }
+    const rowsHtml = [
+      ["Resultado bruto", Number(closed.gross_pnl)],
+      ["Comisiones (entrada + salida)", Number(closed.fee_pnl)],
+      ["Financiacion", Number(closed.funding_pnl)],
+    ].map(([label, value]) => `<tr><th>${label}</th><td class="${value < 0 ? "negative" : "positive"}">${signedMoney(value)}</td></tr>`).join("");
+    const net = Number(closed.net_pnl);
+    return `
+      <section class="contest-operation-section">
+        <h3>Ganancia o perdida y comisiones</h3>
+        <table class="contest-cost-table">
+          <tbody>${rowsHtml}
+            <tr class="contest-cost-total"><th>Neto</th><td class="${net < 0 ? "negative" : "positive"}">${signedMoney(net)}</td></tr>
+          </tbody>
+        </table>
+        <p class="contest-operation-note">${escapeHtml(rates)}</p>
+      </section>`;
+  }
+  const columns = [
+    ["Si cerraras ahora", costView.now],
+    ["Si toca TP", costView.at_tp],
+    ["Si toca SL", costView.at_sl],
+  ].filter(([, scenario]) => scenario);
+  if (!columns.length) {
+    return "";
+  }
+  const cell = (value) => `<td class="${value < 0 ? "negative" : "positive"}">${signedMoney(value)}</td>`;
+  const row = (label, pick) => `<tr><th>${label}</th>${columns.map(([, sc]) => cell(pick(sc))).join("")}</tr>`;
+  return `
+    <section class="contest-operation-section">
+      <h3>Ganancia o perdida y comisiones</h3>
+      <table class="contest-cost-table">
+        <thead><tr><th></th>${columns.map(([label]) => `<th>${label}</th>`).join("")}</tr></thead>
+        <tbody>
+          <tr><th>Precio</th>${columns.map(([, sc]) => `<td>${priceText(Number(sc.price))}</td>`).join("")}</tr>
+          ${row("Resultado bruto", (sc) => Number(sc.gross_pnl))}
+          ${row("Comision entrada", (sc) => -Number(sc.fee_entry))}
+          ${row("Comision salida", (sc) => -Number(sc.fee_exit))}
+          <tr class="contest-cost-total"><th>Neto</th>${columns.map(([, sc]) => cell(Number(sc.net_pnl))).join("")}</tr>
+        </tbody>
+      </table>
+      <p class="contest-operation-note">${escapeHtml(rates)} La financiacion se suma al cerrar.</p>
+    </section>`;
+}
+
+function renderContestEvolution(operation, data) {
+  const points = Array.isArray(data?.points) ? data.points : [];
+  if (!points.length) {
+    return String(operation.status || "").toUpperCase() === "PENDING_ENTRY"
+      ? "<p class=\"contest-operation-note\">La orden aun no se ha activado.</p>"
+      : "<p class=\"contest-operation-note\">Todavia no hay datos de mercado suficientes.</p>";
+  }
+  const width = 640;
+  const height = 170;
+  const pad = 8;
+  const values = points.map((point) => Number(point.net_pnl));
+  const costView = operation.cost_view || {};
+  const guides = [Number(costView.at_tp?.net_pnl), Number(costView.at_sl?.net_pnl)].filter(Number.isFinite);
+  const min = Math.min(0, ...values);
+  const max = Math.max(0, ...values);
+  const span = max - min || 1;
+  const x = (index) => pad + (points.length === 1 ? 0 : (index / (points.length - 1)) * (width - pad * 2));
+  const y = (value) => pad + (1 - (value - min) / span) * (height - pad * 2);
+  const path = values.map((value, index) => `${index ? "L" : "M"}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(" ");
+  const last = values[values.length - 1];
+  const lineClass = last >= 0 ? "positive" : "negative";
+  const zeroY = y(0).toFixed(1);
+  const clipId = `evo-${escapeHtml(operation.id)}`;
+  const first = new Date(points[0].t);
+  const final = new Date(points[points.length - 1].t);
+  const fmt = (date) => date.toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const best = Number(data.max_favorable_net);
+  const worst = Number(data.max_adverse_net);
+  const tpNet = guides.length ? Number(costView.at_tp?.net_pnl) : NaN;
+  return `
+    <svg class="contest-evolution-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Evolucion del resultado neto">
+      <defs>
+        <clipPath id="${clipId}-up"><rect x="0" y="0" width="${width}" height="${zeroY}" /></clipPath>
+        <clipPath id="${clipId}-down"><rect x="0" y="${zeroY}" width="${width}" height="${height}" /></clipPath>
+      </defs>
+      <line x1="${pad}" x2="${width - pad}" y1="${zeroY}" y2="${zeroY}" class="zero" />
+      <path d="${path}" class="positive" clip-path="url(#${clipId}-up)" />
+      <path d="${path}" class="negative" clip-path="url(#${clipId}-down)" />
+    </svg>
+    <div class="contest-evolution-axis"><span>${fmt(first)}</span><span>${fmt(final)}</span></div>
+    <div class="contest-evolution-stats">
+      ${String(operation.status || "").toUpperCase() === "CLOSED"
+        ? `<article><span>Neto al cierre</span><strong class="${Number(operation.final_pnl) >= 0 ? "positive" : "negative"}">${signedMoney(Number(operation.final_pnl))}</strong></article>`
+        : `<article><span>Neto en la ultima vela</span><strong class="${lineClass}">${signedMoney(last)}</strong></article>`}
+      <article><span>Lo mejor que ha ido</span><strong class="positive">${signedMoney(best)}</strong></article>
+      <article><span>Lo peor que ha ido</span><strong class="negative">${signedMoney(worst)}</strong></article>
+      ${Number.isFinite(tpNet) && Number.isFinite(best) ? `<article><span>Camino hacia el TP</span><strong>${Math.max(0, Math.min(100, (Math.max(0, last) / tpNet) * 100)).toFixed(0)} %</strong></article>` : ""}
+    </div>
+    <p class="contest-operation-note">Resultado neto de comisiones si se hubiera cerrado en cada momento (velas de ${escapeHtml(data.interval || "")}).</p>`;
+}
+
+async function loadContestOperationEvolution(operation) {
+  const container = elements.contestOperationModalBody?.querySelector(`[data-evolution-for="${operation.id}"]`);
+  if (!container) {
+    return;
+  }
+  try {
+    const data = await requestJson(`/api/contest/operations/${encodeURIComponent(operation.id)}/evolution`);
+    const target = elements.contestOperationModalBody?.querySelector(`[data-evolution-for="${operation.id}"]`);
+    if (target) {
+      target.innerHTML = `<h3>Evolucion desde la apertura</h3>${renderContestEvolution(operation, data)}`;
+    }
+  } catch {
+    const target = elements.contestOperationModalBody?.querySelector(`[data-evolution-for="${operation.id}"]`);
+    if (target) {
+      target.innerHTML = "<h3>Evolucion desde la apertura</h3><p class=\"contest-operation-note\">No se pudo cargar la evolucion ahora mismo.</p>";
+    }
+  }
 }
 
 function openContestOperationModal(operationId) {
@@ -5368,6 +5526,7 @@ function openContestOperationModal(operationId) {
   elements.contestOperationModalBody.innerHTML = renderContestOperationModalContent(match.operation, match.row);
   elements.contestOperationModal.classList.remove("hidden");
   elements.contestOperationModalClose?.focus();
+  loadContestOperationEvolution(match.operation);
 }
 
 function closeContestOperationModal() {

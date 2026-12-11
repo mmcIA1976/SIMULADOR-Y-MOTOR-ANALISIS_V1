@@ -186,7 +186,9 @@ class ContestRankingResilienceTests(unittest.TestCase):
         source = inspect.getsource(app.contest_leaderboard)
 
         self.assertNotIn("analysis_json", source)
-        self.assertIn("recommendation_tp_probability", source)
+        # 11/12/2026: the contest card no longer shows engine probabilities; it shows costs instead
+        self.assertNotIn("recommendations", source)
+        self.assertIn("contest_operation_cost_view", source)
 
 
 if __name__ == "__main__":

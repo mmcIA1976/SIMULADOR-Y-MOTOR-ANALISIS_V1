@@ -2638,23 +2638,22 @@ function madridTime(ms) {
 
 function portfolioRows(p) {
   if (!p || !p.available || !p.open_positions) return null;
-  const rows = [["Si saltan todos tus SL", `-${esUsdt(p.total_loss)} (${esPercent(p.total_share)} de tu capital) · ${p.open_positions} abiertas + este plan`]];
+  const rows = [["Si saltan todos tus stops", `-${esUsdt(p.total_loss)} (${esPercent(p.total_share)} de tu capital) · ${p.open_positions} abiertas + este plan`]];
   const side = sideName(p.side);
   for (const c of p.co_sl || []) {
-    rows.push([`BTC y ${symbolName(c.alt)}`, `cuando salta un SL de BTC en ${side}, el de ${symbolName(c.alt)} en ${side} salta también el ${esPercent(c.conditional, 0)} de las veces (lo normal es el ${esPercent(c.normal, 0)})`]);
+    rows.push([`BTC y ${symbolName(c.alt)}`, `cuando salta tu stop de BTC en ${side}, el de ${symbolName(c.alt)} en ${side} salta también ${Math.round(c.conditional * 10)} de cada 10 veces (normalmente solo ${Math.round(c.normal * 10)} de cada 10)`]);
   }
   const note = p.n_eff
-    ? `<small>Tus ${p.same_side} posiciones ${side} se comportan como ~${esNumber(p.n_eff, 1)} apuestas independientes: no diversifican. Cuenta la pérdida total como una sola.</small>`
+    ? `<small>Tus ${p.same_side} posiciones ${side} suelen ganar o perder a la vez: es como tener una sola apuesta grande. Cuenta la pérdida total como una.</small>`
     : "";
   return { rows, note };
 }
 
 const OI_READING_TEXT = {
-  down_oi_down: "baja y se cierran posiciones: empujan la caída stops y liquidaciones de LONG",
-  down_oi_up: "baja y se abren posiciones: entran SHORT nuevos",
-  up_oi_up: "sube y se abren posiciones: entran LONG nuevos",
-  up_oi_down: "sube y se cierran posiciones: empujan la subida cierres de SHORT",
-  oi_flat: "apenas cambia: el movimiento no viene de posiciones nuevas ni de cierres",
+  down_oi_down: "La caída la empujan los que apostaban a subir y han tenido que cerrar (stops y cierres forzosos)",
+  down_oi_up: "Entra gente nueva apostando a la baja",
+  up_oi_up: "Entra gente nueva apostando a la subida",
+  up_oi_down: "La subida la empujan los que apostaban a bajar y han tenido que cerrar",
 };
 
 function signedPercent(v, digits = 1) {
@@ -2675,47 +2674,54 @@ function marketBlock(sheet) {
     let text = `${name} ${signedPercent(m.change_24h)}`;
     if (Number.isFinite(m.market_change_24h)) {
       const rel = m.relative_24h;
-      const cmp = rel < -0.01 ? "peor que el mercado" : rel > 0.01 ? "mejor que el mercado" : "igual que el mercado";
-      text += ` · mercado ${signedPercent(m.market_change_24h)} (media de las ${m.market_n} criptos del simulador): ${cmp}`;
+      const cmp = rel < -0.01 ? `${name} lo hace peor que el resto` : rel > 0.01 ? `${name} lo hace mejor que el resto` : `${name} se mueve como el resto`;
+      text += ` y el resto de criptos ${signedPercent(m.market_change_24h)} de media. ${cmp}`;
     }
-    rows.push(["Últimas 24 h", text]);
+    rows.push(["Último día", text]);
   }
-  if (Number.isFinite(m.change_7d)) rows.push(["Últimos 7 días", signedPercent(m.change_7d)]);
+  if (Number.isFinite(m.change_7d)) rows.push(["Última semana", signedPercent(m.change_7d)]);
   if (Number.isFinite(m.volume_ratio)) {
-    const r = m.volume_ratio;
-    const lvl = r >= 1.5 ? "alto" : r <= 0.67 ? "bajo" : "normal";
-    rows.push(["Volumen 24 h", `${esNumber(r, 1)}× su media de 30 días (${lvl})`]);
+    const d = m.volume_ratio - 1;
+    rows.push(["Actividad", Math.abs(d) < 0.1
+      ? "como un día normal del último mes"
+      : `un ${esNumber(Math.abs(d) * 100, 0)} % ${d > 0 ? "más" : "menos"} que un día normal del último mes`]);
   }
   if (Number.isFinite(m.oi_change_24h)) {
-    const txt = OI_READING_TEXT[m.reading];
-    rows.push(["Posiciones abiertas 24 h", `${signedPercent(m.oi_change_24h)}${txt ? `: ${txt}` : ""}`]);
+    const o = m.oi_change_24h;
+    rows.push(["Apuestas abiertas", m.reading === "oi_flat" || !OI_READING_TEXT[m.reading]
+      ? `casi igual que ayer (${signedPercent(o)}). El movimiento no lo empujan ni apuestas nuevas ni cierres forzosos`
+      : `un ${esNumber(Math.abs(o) * 100, 1)} % ${o > 0 ? "más" : "menos"} que ayer. ${OI_READING_TEXT[m.reading]}`]);
   }
-  const hl = m.hyperliquid;
-  if (hl && Number.isFinite(hl.funding_hourly)) {
-    const f = hl.funding_hourly;
-    let who = "nadie paga";
-    if (f !== 0) {
-      const payer = f > 0 ? "long" : "short";
-      who = `los ${sideName(payer)} pagan a los ${sideName(payer === "long" ? "short" : "long")}`;
-      if (sheet.side) who += ` (tú, en ${sideName(sheet.side)}, ${sheet.side === payer ? "pagas" : "cobras"})`;
+  // Same funding the simulator charges (Binance, every 8 h), so it matches the money table above.
+  const f8 = Number(sheet.funding_rate_8h);
+  if (sheet.funding_source === "analysis_latest_rate" && Number.isFinite(f8)) {
+    let who = "ahora nadie paga a nadie";
+    if (f8 !== 0) {
+      const payer = f8 > 0 ? "long" : "short";
+      const payerText = payer === "long" ? "apuestan a la subida" : "apuestan a la baja";
+      const otherText = payer === "long" ? "apuestan a la baja" : "apuestan a la subida";
+      who = `ahora los que ${payerText} pagan a los que ${otherText} (~${esNumber(Math.abs(f8) * 3 * 365 * 100, 0)} % al año)`;
+      if (sheet.side) who += `. Tú ${sheet.side === payer ? "pagas" : "cobras"}`;
     }
-    rows.push(["Funding Hyperliquid", `${signedPercent(f, 4)} por hora (~${esNumber(Math.abs(f) * 24 * 365 * 100, 0)} % al año): ${who}`]);
+    rows.push(["Pago entre apostadores (funding)", who]);
   }
-  for (const e of ev.recent || []) rows.push(["Ya pasó", `${e.name}: ${eventDay(e.utc_ms)}`]);
+  const plain = { FOMC: "comunicado de la Fed (tipos de interés)", CPI: "IPC de EE. UU. (dato de inflación)" };
+  const evName = (e) => plain[e.event] || e.name;
+  for (const e of ev.recent || []) rows.push(["Ya pasó", `${evName(e)}: ${eventDay(e.utc_ms)}`]);
   for (const e of ev.items || []) {
     const effect = Number.isFinite(e.move_ratio)
-      ? ` · en ventanas de ${horizonShort(sheet.horizon_hours)} con este anuncio el movimiento ha sido ~${esNumber(e.move_ratio, 1)}× el normal`
-      : " · mueve mucho la primera hora; a este plazo el lab no ve que cambie el rango";
-    rows.push(["Dentro de tu plazo", `${e.name}: ${eventDay(e.utc_ms)}${effect}`]);
+      ? `. En las horas siguientes el precio suele moverse ~${esNumber(e.move_ratio, 1)} veces más de lo normal`
+      : ". Mueve mucho el precio la primera hora; a tu plazo no hemos visto que cambie el resultado";
+    rows.push(["Mientras la tienes abierta", `${evName(e)}: ${eventDay(e.utc_ms)}${effect}`]);
   }
   if (!(ev.items || []).length) {
-    const nxt = (ev.next_after || []).map((e) => `${e.name} ${eventDay(e.utc_ms)}`).join(" · ");
-    if (nxt) rows.push(["Próximos anuncios", `${nxt} (fuera de tu plazo)`]);
+    const nxt = (ev.next_after || []).map((e) => `${evName(e)} ${eventDay(e.utc_ms)}`).join(" · ");
+    if (nxt) rows.push(["Próximos anuncios", `${nxt} (después de tu plazo)`]);
   }
   if (!rows.length) return "";
   const list = `<dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`;
   return `<div class="sheet-market"><span class="label">Qué está pasando ahora</span>${list}
-    <small>Hechos en el momento del análisis (Binance y Hyperliquid; anuncios de la Fed y del IPC). Sirven para situarte, no predicen la dirección. Pivotes y Fibonacci no se muestran: medidos en el lab, no frenan el precio más que un nivel cualquiera.</small></div>`;
+    <small>Son datos de este momento para que sepas en qué ambiente entras; no dicen si subirá o bajará. No mostramos soportes, pivotes ni Fibonacci porque los hemos comprobado y no funcionan.</small></div>`;
 }
 
 function eventRows(ev, hours) {
@@ -2734,7 +2740,7 @@ function eventRows(ev, hours) {
 
 const STOP_DISTANCE_TEXT = [
   [0.5, "muy cerca: un movimiento normal del precio lo toca casi seguro"],
-  [1.0, "cerca: está dentro del vaivén normal del plazo"],
+  [1.0, "cerca: dentro de lo que el precio suele moverse en el plazo"],
   [2.0, "a una distancia normal para el plazo"],
   [Infinity, "lejos: solo lo toca un movimiento grande"],
 ];
@@ -2787,7 +2793,7 @@ function historyRows(h) {
   }
   const m = h.margin_loss || {};
   if (m.n) {
-    rows.push(["Cuánto margen pierdes cuando salta el stop", `con tu apalancamiento habitual (×${esNumber(m.leverage, 0)}), normalmente el ${Math.round(m.median * 100)} % del margen; 1 de cada 10 veces, más del ${Math.round(m.p90 * 100)} %`]);
+    rows.push(["Cuánto de lo que pones pierdes cuando salta el stop", `multiplicando por ${esNumber(m.leverage, 0)}, como sueles hacer: normalmente el ${Math.round(m.median * 100)} %; 1 de cada 10 veces, más del ${Math.round(m.p90 * 100)} %`]);
   }
   return { rows, note: "<small>Sale de tus operaciones cerradas: es tu espejo, no un pronóstico.</small>" };
 }
@@ -2802,18 +2808,18 @@ function referencePlanHtml(r, index, days) {
   const results = (r.results || []).map((p) => `${signedUsdt(p[r.side])} (${p.period})`).join(", ");
   const title = r.tested
     ? `Versión amplia · la que se probó`
-    : `Versión ajustada · informativa, no es la regla probada`;
+    : `Versión con stop y objetivo más cerca · solo para comparar, no es la que se probó`;
   const rows = [
-    ["Lado", `${sideName(r.side)} (a favor de la tendencia)`],
+    ["Lado", `${sideName(r.side)} (en la dirección del último mes)`],
     ["Stop", `${priceText(r.stop)}`],
     ["Objetivo", `${priceText(r.take)}`],
     ["Cierre", `a los ${days} días si no ha tocado ninguno (con «Cerrar automáticamente al terminar el plazo» la app la cierra sola)`],
-    ["Tamaño", `margen de ~${esNumber(r.margin, 0)} USDT a ×2: si salta el stop pierdes ~${esNumber(r.loss_usdt, 0)} USDT (el 1 % de tu capital); si llega al objetivo ganas ~${esNumber(r.win_usdt, 0)} USDT`],
+    ["Tamaño", `pon ~${esNumber(r.margin, 0)} USDT (×2): si sale mal pierdes ~${esNumber(r.loss_usdt, 0)} USDT (el 1 % de tu dinero); si sale bien ganas ~${esNumber(r.win_usdt, 0)} USDT`],
   ];
   if (total) {
     rows.push(["De cada 100 así", `~${per100(tp)} llegaron al objetivo, ~${per100(sl)} al stop y ~${per100(time)} se cerraron a los ${days} días (${r.exits_scope})`]);
   }
-  rows.push([`Resultado en las pruebas (${sideName(r.side)})`, `${results} USDT por cada 1.000 de capital, arriesgando el 1 % y con comisiones`]);
+  rows.push([`Resultado en las pruebas (${sideName(r.side)})`, `${results} USDT por cada 1.000, arriesgando el 1 % y con comisiones incluidas`]);
   return `
     <div class="decision-sheet-reference">
       <strong>${escapeHtml(title)}</strong>
@@ -2920,28 +2926,29 @@ function technicalDetails(sheet) {
   const sig = sheet.sigma || {};
   const rows = [];
   if (sig.available) {
-    rows.push(["σ del plazo (std 5 m de 30 días × √(H·12))", esPercent(sig.sigma_h, 2)]);
-    rows.push(["Distancia del SL / TP", `${esNumber(sig.sl_sigma, 2)} σ / ${esNumber(sig.tp_sigma, 2)} σ`]);
-    if (sig.touch_24h) rows.push(["Toque en 24 h (tabla validada)", `SL ${touchText(sig.touch_24h.sl)} · TP ${touchText(sig.touch_24h.tp)}`]);
+    rows.push(["Lo que suele moverse en el plazo", `±${esPercent(sig.sigma_h, 0)} (calculado con los últimos 30 días)`]);
+    rows.push(["Stop y objetivo, en «movimientos normales»", `${esNumber(sig.sl_sigma, 1)} y ${esNumber(sig.tp_sigma, 1)} (1 = lo que suele moverse en el plazo)`]);
+    if (sig.touch_24h) rows.push(["Probabilidad de que el precio llegue en 24 h", `al stop ${touchText(sig.touch_24h.sl)} · al objetivo ${touchText(sig.touch_24h.tp)}`]);
   }
-  rows.push(["Acierto mínimo para no perder", sheet.breakeven_win_rate == null ? "imposible" : esPercent(sheet.breakeven_win_rate)]);
-  rows.push(["Beneficio/riesgo tras costes", Number.isFinite(sheet.rr_net) ? esNumber(sheet.rr_net, 2) : "--"]);
-  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si TP · ${esUsdt(chosen.fees_if_sl)} si SL (Hyperliquid: 0,045 % a mercado, 0,015 % el TP con orden límite)`]);
-  rows.push(["Funding", sheet.funding_source === "analysis_latest_rate" ? `${esUsdt(chosen.funding_usdt)} estimado en el plazo` : "no disponible (se asume 0)"]);
-  if (Number.isFinite(liq.price)) rows.push(["Liquidación aproximada", priceText(liq.price)]);
-  rows.push(["Posición para arriesgar 1 %", `${esUsdt(suggested.notional)}${suggested.capped_by_leverage ? " (recortada por el máximo ×10)" : ""}`]);
+  rows.push(["Para no perder dinero tienes que acertar", sheet.breakeven_win_rate == null ? "imposible: las comisiones se comen la ganancia" : `al menos ${Math.round(sheet.breakeven_win_rate * 100)} de cada 100 veces`]);
+  rows.push(["Por cada 1 USDT que arriesgas puedes ganar", Number.isFinite(sheet.rr_net) ? `${esNumber(sheet.rr_net, 2)} USDT (ya descontadas las comisiones)` : "--"]);
+  rows.push(["Comisiones", `${esUsdt(chosen.fees_if_tp)} si sale bien · ${esUsdt(chosen.fees_if_sl)} si sale mal (Hyperliquid: 0,045 % al precio del momento, 0,015 % la orden del objetivo)`]);
+  rows.push(["Pago por tenerla abierta (funding)", sheet.funding_source === "analysis_latest_rate" ? `${esUsdt(chosen.funding_usdt)} estimado en todo el plazo` : "sin dato (se cuenta 0)"]);
+  if (Number.isFinite(liq.price)) rows.push(["Precio de cierre forzoso (aprox.)", priceText(liq.price)]);
+  rows.push(["Tamaño total para arriesgar el 1 %", `${esUsdt(suggested.notional)}${suggested.capped_by_leverage ? " (recortado por el máximo ×10)" : ""}`]);
   const t = sig.trend_28d;
   if (t && t.available) {
     const key = t.direction === "down" ? "short" : "long";
-    rows.push(["Tendencia 28 d", `${esPercent(t.return_28d, 2)} · fuente: ${t.source}`]);
+    rows.push(["Cuánto ha cambiado en el último mes", `${signedPercent(t.return_28d)} (fuente: pruebas del laboratorio 2020–2026)`]);
     for (const e of t.evidence || []) {
-      rows.push([`Evidencia ${e.period}`, `neto ${signedUsdt(e.net)} · LONG ${signedUsdt(e.long)} · SHORT ${signedUsdt(e.short)} · azar mejor en ${Number.isFinite(e.null_share) ? esPercent(e.null_share, 0) : "--"}`]);
+      const luck = Number.isFinite(e.null_share) ? ` ${Math.round(e.null_share * 100) <= 5 ? "Solo " : ""}${Math.round(e.null_share * 100)} de cada 100 apuestas al azar lo hicieron mejor.` : "";
+      rows.push([`Pruebas ${e.period}`, `${signedUsdt(e.net)} por cada 1.000 (LONG ${signedUsdt(e.long)}, SHORT ${signedUsdt(e.short)}).${luck}`]);
     }
-    rows.push(["Geometría probada", "SL 1,5 σ, TP 3 σ, cierre en el plazo; ajustada (SL = TP = 1 σ) solo informativa"]);
+    rows.push(["Plan probado", "stop a 1,5 «movimientos normales», objetivo a 3 y cierre al acabar el plazo. La versión con stop y objetivo a 1 es solo para comparar"]);
   }
-  return `<details class="decision-sheet-tech"><summary>Ver detalles técnicos</summary>
+  return `<details class="decision-sheet-tech"><summary>Ver las cifras</summary>
     <dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>
-    <small>Cálculo exacto con comisiones; no predice hacia dónde irá el precio. Los umbrales de aviso y las palabras «cerca/lejos» son criterios de prudencia, no medidas validadas.</small>
+    <small>Las cuentas incluyen comisiones. Nada de esto dice hacia dónde irá el precio. Palabras como «cerca» o «lejos» son criterios de prudencia, no medidas comprobadas.</small>
   </details>`;
 }
 
@@ -3063,16 +3070,18 @@ function verdictLine(sheet) {
   const sig = sheet.sigma || {};
   const t = sig.trend_28d;
   const coin = symbolName(sheet.symbol) || "el precio";
-  if (sheet.breakeven_win_rate == null) return ["against", "En contra", "el objetivo no cubre ni las comisiones"];
+  if (sheet.breakeven_win_rate == null) return ["against", "En contra", "lo que ganarías si sale bien no paga ni las comisiones"];
   if (t && t.available && t.tested_pair) {
     const trend = `${esPercent(t.return_28d, 0).replace("-", "−")}`;
+    const moved = t.direction === "down" ? "bajando" : "subiendo";
+    const bet = sheet.side === "short" ? "baje" : "suba";
     return t.aligned
-      ? ["favor", "A favor", `vas con la tendencia de 28 días de ${coin} (${trend}), lo único con ventaja probada a ${horizonShort(sig.horizon_hours)}`]
-      : ["against", "En contra", `vas contra la tendencia de 28 días de ${coin} (${trend}), lo único con ventaja probada a ${horizonShort(sig.horizon_hours)}`];
+      ? ["favor", "A favor", `${coin} lleva un mes ${moved} (${trend}) y tú apuestas a que siga así. Seguir la dirección del último mes es lo único que en nuestras pruebas ha dado algo de ventaja a ${horizonShort(sig.horizon_hours)}`]
+      : ["against", "En contra", `${coin} lleva un mes ${moved} (${trend}) y tú apuestas a que ${bet}. Ir contra la dirección del último mes es lo que peor ha salido en nuestras pruebas`];
   }
   return ["neutral", "Sin ventaja", t && t.available
-    ? "esta cripto no está en las pruebas: es azar menos comisiones"
-    : `a ${horizonShort(sig.horizon_hours)} no hay ninguna ventaja probada: es azar menos comisiones`];
+    ? "esta cripto no la hemos probado: es como tirar una moneda y además pagar comisiones"
+    : `a ${horizonShort(sig.horizon_hours)} no hemos encontrado nada que funcione: es como tirar una moneda y además pagar comisiones`];
 }
 
 function priceLadder(sheet) {
@@ -3084,7 +3093,7 @@ function priceLadder(sheet) {
     { v: e, label: "entrada", cls: "entry" },
     { v: tp, label: "objetivo", cls: "tp" },
   ];
-  if (Number.isFinite(liq.price) && liq.price > 0) marks.push({ v: liq.price, label: "liquidación", cls: "liq" });
+  if (Number.isFinite(liq.price) && liq.price > 0) marks.push({ v: liq.price, label: "cierre forzoso", cls: "liq" });
   let band = null;
   if (sig.available && Number.isFinite(sig.sigma_h)) band = [e * Math.exp(-sig.sigma_h), e * Math.exp(sig.sigma_h)];
   const values = marks.map((m) => m.v).concat(band || []);
@@ -3102,7 +3111,7 @@ function priceLadder(sheet) {
   const below = marks.some((m) => m.level === 1);
   const bandHtml = band
     ? `<div class="ladder-band" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%"></div>
-       <div class="ladder-band-label" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%">vaivén normal en ${horizonShort(sig.horizon_hours)} (±${esPercent(sig.sigma_h, 0)})</div>`
+       <div class="ladder-band-label" style="left:${x(band[0])}%;width:${x(band[1]) - x(band[0])}%">lo que suele moverse en ${horizonShort(sig.horizon_hours)} (±${esPercent(sig.sigma_h, 0)})</div>`
     : "";
   return `<div class="ladder${below ? " two-sided" : ""}">${bandHtml}<div class="ladder-axis"></div>${marks.map((m) => `
     <div class="ladder-mark ${m.cls}${m.level ? " below" : ""}" style="left:${x(m.v)}%"><span>${m.label}<br>${priceText(m.v)}</span><i></i></div>`).join("")}</div>`;
@@ -3114,11 +3123,14 @@ function checkRows(sheet) {
   const c = sheet.chosen || {};
   const liq = sheet.liquidation || {};
   const t = sig.trend_28d;
-  if (t && t.available && t.tested_pair) rows.push([t.aligned ? "ok" : "bad", `Tendencia de 28 días ${t.aligned ? "a favor" : "en contra"}`]);
+  if (t && t.available && t.tested_pair) rows.push([t.aligned ? "ok" : "bad", t.aligned ? "Apuestas en la dirección del último mes" : "Apuestas contra la dirección del último mes"]);
   if (sig.available) {
     const stopPct = Math.abs(sheet.stop - sheet.entry) / sheet.entry;
     const inside = sig.sl_sigma < 1;
-    let text = `Stop ${inside ? "dentro del" : "fuera del"} vaivén normal: ${esPercent(stopPct)} frente a ±${esPercent(sig.sigma_h, 0)}`;
+    const coinName = symbolName(sheet.symbol) || "el precio";
+    let text = inside
+      ? `Tu stop está muy cerca: a un ${esPercent(stopPct)} del precio, y ${coinName} suele moverse ±${esPercent(sig.sigma_h, 0)} en ${horizonShort(sig.horizon_hours)}. Puede saltar por un movimiento normal`
+      : `Tu stop está lejos: a un ${esPercent(stopPct)} del precio, más de lo que ${coinName} suele moverse en ${horizonShort(sig.horizon_hours)} (±${esPercent(sig.sigma_h, 0)})`;
     if (sig.touch_24h && sig.touch_24h.sl && Number.isFinite(sig.touch_24h.sl.probability)) {
       const n = Math.round(sig.touch_24h.sl.probability * 10);
       text += ` · el precio llega ahí ${n < 1 ? "menos de 1" : n} de cada 10 días`;
@@ -3127,18 +3139,18 @@ function checkRows(sheet) {
   }
   if (Number.isFinite(c.risk_fraction)) {
     const r = c.risk_fraction;
-    rows.push([r > 0.02 ? "bad" : "ok", `Riesgo ${esPercent(r)} del capital${r > 0.02 ? " (habitual 1–2 %)" : ""}`]);
+    rows.push([r > 0.02 ? "bad" : "ok", `Si sale mal pierdes el ${esPercent(r)} de tu dinero${r > 0.02 ? " (lo prudente es un 1–2 %)" : ""}`]);
   }
-  if (Number(c.leverage) > 10) rows.push(["bad", `Apalancamiento ×${esNumber(Number(c.leverage), 0)}: el simulador permite hasta ×10`]);
-  if (liq.stop_beyond) rows.push(["bad", `Te liquidan a ${priceText(liq.price)}, antes de tu stop: pierdes el margen entero`]);
-  else if (Number.isFinite(liq.price)) rows.push(["ok", "Liquidación más allá del stop"]);
+  if (Number(c.leverage) > 10) rows.push(["bad", `Multiplicas por ${esNumber(Number(c.leverage), 0)}, y el simulador permite como mucho ×10`]);
+  if (liq.stop_beyond) rows.push(["bad", `A ${priceText(liq.price)} te cierran la posición a la fuerza, antes de llegar a tu stop: perderías todo lo que has puesto`]);
+  else if (Number.isFinite(liq.price)) rows.push(["ok", "El stop salta antes que el cierre forzoso: no pierdes todo lo que has puesto"]);
   const ev = sheet.events;
   for (const item of (ev && ev.available && ev.items) || []) {
-    rows.push(["warn", `${item.name}: ${madridTime(item.utc_ms)}, dentro del plazo${Number.isFinite(item.move_ratio) ? ` (movimiento ~${esNumber(item.move_ratio, 1)}× el normal)` : ""}`]);
+    rows.push(["warn", `${item.name} el ${madridTime(item.utc_ms)}, mientras tienes la operación abierta${Number.isFinite(item.move_ratio) ? ` (ese día el precio suele moverse ~${esNumber(item.move_ratio, 1)} veces más)` : ""}`]);
   }
   const p = sheet.portfolio;
   if (p && p.available && p.n_eff) {
-    rows.push(["warn", `Tienes ${p.same_side} posiciones ${sideName(p.side)} que se mueven juntas: si saltan todos los stops pierdes ${esUsdt(p.total_loss)} (${esPercent(p.total_share)})`]);
+    rows.push(["warn", `Tus ${p.same_side} posiciones ${sideName(p.side)} suelen ganar o perder a la vez: si saltan todos los stops pierdes ${esUsdt(p.total_loss)} (${esPercent(p.total_share)} de tu dinero)`]);
   }
   const icon = { ok: "✓", bad: "✗", warn: "!" };
   return `<ul class="sheet-checks">${rows.map(([k, text]) => `<li class="${k}"><b>${icon[k]}</b>${escapeHtml(text)}</li>`).join("")}</ul>`;
@@ -3155,12 +3167,12 @@ function actionRows(sheet) {
     const capital = Number(c.loss_usdt) / r;
     const streak = (f) => esNumber(100 * (1 - Math.pow(1 - f, 10)), 0);
     const loss1 = Number.isFinite(capital) ? ` (${esNumber(capital * 0.01, 2)} USDT)` : "";
-    out.push(`<div class="sheet-action"><span>Riesgo al 1 %: margen <b>${esNumber(margin, 0)} USDT</b> × ${esNumber(lev, 0)}</span>
+    out.push(`<div class="sheet-action"><span>Arriesgar solo el 1 %: pon <b>${esNumber(margin, 0)} USDT</b> (×${esNumber(lev, 0)})</span>
       <button type="button" data-sheet-margin="${margin.toFixed(2)}" data-sheet-leverage="${lev}">Aplicar</button></div>
       <ul class="sheet-pros">
-        <li class="res">Ahora, si salta el stop pierdes ${esNumber(c.loss_usdt, 2)} USDT, el ${esNumber(100 * r, 1)} % de tu capital. Con este margen perderías el 1 %${loss1}.</li>
-        <li>✓ Mismo stop, mismo objetivo y mismo apalancamiento: solo cambia el tamaño.</li>
-        <li class="res">10 stops seguidos se llevarían el ${streak(r)} % del capital con tu tamaño y el ${streak(0.01)} % al 1 %.</li>
+        <li class="res">Ahora, si sale mal pierdes ${esNumber(c.loss_usdt, 2)} USDT, el ${esNumber(100 * r, 1)} % de tu dinero. Poniendo ${esNumber(margin, 0)} USDT perderías el 1 %${loss1}.</li>
+        <li>✓ Solo cambia cuánto pones; el resto del plan es igual.</li>
+        <li class="res">Una racha de 10 pérdidas seguidas te costaría el ${streak(r)} % de tu dinero así, y el ${streak(0.01)} % al 1 %.</li>
       </ul>`);
   }
   const t = (sheet.sigma || {}).trend_28d;
@@ -3176,15 +3188,15 @@ function actionRows(sheet) {
       const [tpN, slN, timeN, total] = wide.exits || [];
       const byTime = total ? Math.round((100 * timeN) / total) : null;
       const pros = [
-        "A favor de la tendencia de 28 días",
-        "Stop fuera del vaivén normal (1,5 veces el movimiento típico): no salta por ruido",
-        "Arriesga solo el 1 % del capital: aguanta rachas malas",
+        "Apuesta en la dirección del último mes",
+        "Stop lejos, a 1,5 veces lo que suele moverse: no salta por un movimiento normal",
+        "Arriesga solo el 1 % de tu dinero: aguanta las malas rachas",
       ];
-      out.push(`<div class="sheet-action"><span>Plan probado: <b>${sideName(wide.side)}</b> · stop ${priceText(wide.stop)} · objetivo ${priceText(wide.take)} · ${esNumber(wide.margin, 0)} USDT × 2 · cerrar el ${close}</span>
+      out.push(`<div class="sheet-action"><span>El plan que mejor ha salido en las pruebas: <b>${sideName(wide.side)}</b> · stop ${priceText(wide.stop)} · objetivo ${priceText(wide.take)} · pon ${esNumber(wide.margin, 0)} USDT (×2) · cerrar el ${close} pase lo que pase</span>
         <button type="button" data-reference-index="${refs.indexOf(wide)}">Usar</button></div>
         <ul class="sheet-pros">${pros.map((p) => `<li>✓ ${escapeHtml(p)}</li>`).join("")}
-          <li class="res">En las pruebas (${sideName(wide.side)}, por cada 1.000 USDT): ${res.map((p) => `${signedUsdt(p[wide.side])} (${p.period})`).join(" · ")}. Ganó en ${won} de ${res.length} periodos.</li>
-          ${byTime != null ? `<li class="res">Ojo: ${byTime} de cada 100 se cerraron a los ${days} días sin tocar stop ni objetivo; la ganancia viene sobre todo de ese cierre.</li>` : ""}
+          <li class="res">Lo que habría ganado por cada 1.000 USDT: ${res.map((p) => `${signedUsdt(p[wide.side])} en ${p.period}`).join(", ")}. Ganó en ${won} de ${res.length} periodos.</li>
+          ${byTime != null ? `<li class="res">Ojo: ${byTime} de cada 100 veces no llegó ni al stop ni al objetivo y se cerró al acabar los ${days} días. El beneficio sale de ahí, no de acertar el objetivo.</li>` : ""}
         </ul>`);
     }
   }
@@ -3208,13 +3220,13 @@ function moneyTable(sheet) {
   const days = sheet.horizon_hours >= 24 ? `${esNumber(sheet.horizon_hours / 24, 0)} días` : `${esNumber(sheet.horizon_hours, 0)} h`;
   const row = (label, tp, sl, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num good">${tp}</td><td class="num bad">${sl}</td></tr>`;
   return `<table class="sheet-money">
-    <thead><tr><th></th><th class="num">Si llega al objetivo</th><th class="num">Si salta el stop</th></tr></thead>
+    <thead><tr><th></th><th class="num">Si sale bien <small>(llega al objetivo)</small></th><th class="num">Si sale mal <small>(salta el stop)</small></th></tr></thead>
     <tbody>
-      ${row("Movimiento del precio", sg(n * u.move_tp), sg(-n * u.move_sl))}
-      ${row(`Comisión de entrada <small>${pending ? `orden límite ${feeRateText(fees.maker)}` : `a mercado ${feeRateText(fees.taker)}`}</small>`, sg(-n * u.fee_entry), sg(-n * u.fee_entry))}
-      ${row(`Comisión de salida <small>objetivo: límite ${feeRateText(fees.maker)} · stop: a mercado ${feeRateText(fees.taker)}</small>`, sg(-n * u.fee_tp), sg(-n * u.fee_sl))}
-      ${row(fundingKnown ? `Funding <small>estimado si sigue abierta ${days}; ${funding < 0 ? "lo pagas" : "lo cobras"}</small>` : "Funding <small>sin dato, se cuenta 0</small>", sg(funding), sg(funding))}
-      ${row("Total neto (USDT)", sg(c.win_usdt), sg(-c.loss_usdt), "total")}
+      ${row("Lo que se mueve el precio", sg(n * u.move_tp), sg(-n * u.move_sl))}
+      ${row(`Comisión al entrar <small>${pending ? `${feeRateText(fees.maker)} (orden que espera a tu precio)` : `${feeRateText(fees.taker)} (entras al precio del momento)`}</small>`, sg(-n * u.fee_entry), sg(-n * u.fee_entry))}
+      ${row(`Comisión al salir <small>${feeRateText(fees.maker)} si sales por el objetivo, ${feeRateText(fees.taker)} si sales por el stop</small>`, sg(-n * u.fee_tp), sg(-n * u.fee_sl))}
+      ${row(fundingKnown ? `Pago por tenerla abierta (funding) <small>si dura ${days}, ${funding < 0 ? "lo pagas tú" : "te lo pagan a ti"}</small>` : "Pago por tenerla abierta (funding) <small>sin dato, se cuenta 0</small>", sg(funding), sg(funding))}
+      ${row("Lo que te queda (USDT)", sg(c.win_usdt), sg(-c.loss_usdt), "total")}
     </tbody></table>`;
 }
 
@@ -3246,7 +3258,7 @@ function renderDecisionSheet(sheet, symbol = "") {
     ${checkRows(sheet)}
     ${marketBlock(sheet)}
     ${actionRows(sheet)}
-    <details class="sheet-details"><summary>Detalles: tu historial, tu cartera, datos técnicos</summary>
+    <details class="sheet-details"><summary>Más: tu historial, tu cartera y las cifras</summary>
       ${section("Tu historial", historyRows(sheet.history))}
       ${section("Tu cartera", portfolioRows(sheet.portfolio))}
       ${refs.length > 1 ? `<span class="label">Otras versiones del plan probado</span>${refs.filter((r) => !r.tested).map((r) => referencePlanHtml(r, refs.indexOf(r), horizonDays(sig.horizon_hours))).join("")}` : ""}

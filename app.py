@@ -149,6 +149,9 @@ EXIT_WINDOW_AFTER_MINUTES = 30
 OPERATION_STATUS_SNAPSHOT_MAX_IDS = 16
 UNSELECTED_ANALYSIS_FULL_PAYLOAD_TTL_HOURS = 24
 OBSERVATION_OPERATOR_USERNAME = "mauriciomc"
+# User decision 12/12/2026: in the monthly contest the available capital is the only limit.
+# Training keeps the old cap of 2 open/pending operations. Bots have their own limit.
+MAX_OPEN_OPERATIONS_BY_MODE: dict[str, int | None] = {"training": 2, "contest": None}
 ACTIVE_OPERATION_COLUMNS = """
     id, user_id, symbol, side, entry, margin, leverage, time_horizon,
     stop_loss, take_profit, status, created_at, started_at, closed_at,
@@ -6700,8 +6703,12 @@ def create_operation(payload: CreateOperationPayload, session_token: str | None 
             "SELECT COUNT(*) AS count FROM operations WHERE user_id = ? AND mode = ? AND status IN ('OPEN', 'PENDING_ENTRY')",
             (user["id"], mode),
         ).fetchone()["count"]
-        if active_count >= 2:
-            raise HTTPException(status_code=409, detail="Maximo 2 operaciones activas o pendientes por usuario en este modo")
+        mode_limit = MAX_OPEN_OPERATIONS_BY_MODE.get(mode)
+        if mode_limit is not None and active_count >= mode_limit:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Maximo {mode_limit} operaciones activas o pendientes por usuario en este modo",
+            )
         cash_balance = float(portfolio[mode]["cash_balance"])
         if payload.margin > cash_balance:
             raise HTTPException(status_code=400, detail="Saldo ficticio insuficiente para bloquear ese margen")
@@ -7577,7 +7584,7 @@ def calculate_portfolio_from_db(db, user_id: int) -> dict:
             "total_equity_without_unrealized": 0,
             "closed_pnl": 0,
             "open_operations": 0,
-            "max_open_operations": 2,
+            "max_open_operations": MAX_OPEN_OPERATIONS_BY_MODE["contest"],
             "entry_id": None,
         }
     contest["season"] = season
@@ -7586,7 +7593,7 @@ def calculate_portfolio_from_db(db, user_id: int) -> dict:
         "training": training,
         "contest": contest,
         "active_mode": "training",
-        "max_open_operations": 2,
+        "max_open_operations": MAX_OPEN_OPERATIONS_BY_MODE["training"],
     }
 
 
@@ -7613,7 +7620,7 @@ def calculate_mode_portfolio(db, user_id: int, mode: str, starting_balance: floa
         "total_equity_without_unrealized": round(total_equity, 4),
         "closed_pnl": round(closed_pnl_value, 4),
         "open_operations": len(active_rows),
-        "max_open_operations": 2,
+        "max_open_operations": MAX_OPEN_OPERATIONS_BY_MODE.get(mode),
     }
 
 

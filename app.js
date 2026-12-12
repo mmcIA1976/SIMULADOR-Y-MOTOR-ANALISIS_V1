@@ -441,7 +441,18 @@ function setTradeFormLocked(locked) {
   elements.shortButton.disabled = locked;
   elements.analyzeButton.disabled = locked;
   syncAutoCloseField();
-  elements.startSimulationButton.disabled = locked || activeOperations.filter((operation) => (operation.mode || "training") === operationMode).length >= 2;
+  elements.startSimulationButton.disabled = locked || openOperationsLimitReached();
+}
+
+// Contest: no cap on open operations (available capital is the limit). Training: 2.
+const MAX_OPEN_OPERATIONS_BY_MODE = { training: 2, contest: null };
+
+function openOperationsLimitReached(mode = operationMode) {
+  const limit = MAX_OPEN_OPERATIONS_BY_MODE[mode] ?? null;
+  if (limit === null) {
+    return false;
+  }
+  return activeOperations.filter((operation) => (operation.mode || "training") === mode).length >= limit;
 }
 
 function getTradePayload() {
@@ -3982,9 +3993,8 @@ async function startSimulation() {
     elements.analysisDecision.textContent = "Has cambiado parametros desde el ultimo analisis. Vuelve a analizar antes de iniciar.";
     return;
   }
-  const activeInMode = activeOperations.filter((operation) => (operation.mode || "training") === operationMode);
-  if (activeInMode.length >= 2) {
-    elements.analysisDecision.textContent = "Ya tienes 2 operaciones activas o pendientes en este modo. Cierra o cancela una antes de iniciar otra.";
+  if (openOperationsLimitReached()) {
+    elements.analysisDecision.textContent = `Ya tienes ${MAX_OPEN_OPERATIONS_BY_MODE[operationMode]} operaciones activas o pendientes en este modo. Cierra o cancela una antes de iniciar otra.`;
     return;
   }
 
@@ -4033,8 +4043,7 @@ async function startSimulation() {
     button.textContent = originalLabel;
     // Re-enable only if the simulation slot is still available; subsequent
     // render passes (updateMetrics / renderOperations) will reconcile this.
-    const activeNow = activeOperations.filter((op) => (op.mode || "training") === operationMode);
-    button.disabled = activeNow.length >= 2;
+    button.disabled = openOperationsLimitReached();
     updateActionLabels();
   }
 }
@@ -5616,7 +5625,9 @@ function renderPortfolio(portfolio) {
   elements.walletInvested.textContent = money(modePortfolio.invested_margin);
   elements.walletUnrealized.textContent = money(floatingPnl);
   setTone(elements.walletUnrealized, floatingPnl);
-  elements.walletOpenOps.textContent = `${modePortfolio.open_operations}/${modePortfolio.max_open_operations}`;
+  elements.walletOpenOps.textContent = modePortfolio.max_open_operations == null
+    ? `${modePortfolio.open_operations}`
+    : `${modePortfolio.open_operations}/${modePortfolio.max_open_operations}`;
 }
 
 function calculateFloatingPnl(mode = operationMode) {
@@ -5934,8 +5945,7 @@ function renderOperations(operations) {
     }
   }
   syncModeWithSelectedOperation(getSelectedOperation());
-  const activeInMode = activeOperations.filter((operation) => (operation.mode || "training") === operationMode);
-  elements.startSimulationButton.disabled = activeInMode.length >= 2;
+  elements.startSimulationButton.disabled = openOperationsLimitReached();
   elements.closeSimulationButton.disabled = true;
   elements.operationsList.innerHTML = "";
   renderOperationSelector();
@@ -6788,8 +6798,7 @@ function setOperationMode(nextMode) {
   if (operationMode === "contest") {
     loadContest();
   }
-  const activeInMode = activeOperations.filter((operation) => (operation.mode || "training") === operationMode);
-  elements.startSimulationButton.disabled = selectedOperationId !== null || activeInMode.length >= 2;
+  elements.startSimulationButton.disabled = selectedOperationId !== null || openOperationsLimitReached();
   updateActionLabels();
 }
 

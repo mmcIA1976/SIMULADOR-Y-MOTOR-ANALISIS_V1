@@ -441,13 +441,16 @@ class ScannerIntegrationTests(unittest.TestCase):
 
         def klines(symbol, interval, count, start_time_ms=None, end_time_ms=None):
             self.assertEqual(interval, "5m")
+            if self.guard_material_missing:
+                return []
             step = contest.market_guard.INTERVAL_MS
-            end = end_time_ms // step * step - 1
+            # Like the exchange: last candle closed at end_time, none before start.
+            end = (end_time_ms + 1) // step * step - 1
             rows = [[end - i*step - step + 1, 100., 110., 90., 100., 1., end - i*step]
                     for i in range(count - 1, -1, -1)]
             for name, value in self.guard_anchor_prices.items():
                 rows[-contest.market_guard.WINDOWS[name] - 1][4] = value
-            return rows
+            return [row for row in rows if start_time_ms is None or row[0] >= start_time_ms]
 
         with patch.object(contest, "PARTICIPANT_POLICIES", (self.policy,)), \
              patch.object(contest, "ensure_contest_entries"), \
@@ -462,6 +465,37 @@ class ScannerIntegrationTests(unittest.TestCase):
                                         dry_run=dry_run, bootstrap=False,
                                         kline_loader=klines,
                                         now=self.start + timedelta(minutes=minute))
+
+    def test_exhausted_quota_keeps_the_slot_for_a_later_poll(self):
+        slot = contest.scan_slot(self.policy, self.start)
+        base = (slot - self.start).total_seconds() / 60
+        deferred = contest.market_data.BinanceDeferred("binance_shared_budget_exhausted")
+        with patch.object(contest, "warm_panel_klines", side_effect=deferred):
+            waiting = self.scan(base + 2)
+            self.assertEqual(waiting["scans"][0]["status"], "waiting_for_market_data")
+            self.assertEqual(self.connection.execute(
+                "SELECT COUNT(*) FROM autonomous_scan_runs").fetchone()[0], 0)
+            grace = contest.market_data_grace_seconds(self.policy) / 60
+            late = self.scan(base + grace)
+            self.assertIsNotNone(late["scans"][0]["scan_run_id"])
+
+    def test_recovered_quota_scans_the_same_slot(self):
+        slot = contest.scan_slot(self.policy, self.start)
+        base = (slot - self.start).total_seconds() / 60
+        with patch.object(contest, "warm_panel_klines", side_effect=contest.market_data.BinanceDeferred("x")):
+            waiting = self.scan(base + 2)
+        done = self.scan(base + 3)
+        self.assertEqual(done["scans"][0]["slot"], waiting["scans"][0]["slot"])
+        self.assertIsNotNone(done["scans"][0]["scan_run_id"])
+
+    def test_warm_up_loads_every_stage_and_the_analysis_reuses_it(self):
+        policy = next(p for p in contest.PARTICIPANT_POLICIES if p.time_horizon == "short_swing")
+        loader = contest.MemoizedKlineLoader(lambda *a, **k: [])
+        contest.warm_panel_klines(policy, self.start, loader)
+        self.assertEqual(loader.requests, 3 * len(contest.SYMBOLS))
+        with self.assertRaises(Exception):
+            contest.load_horizon_material(contest.SYMBOLS[0], "short_swing", self.start, loader=loader)
+        self.assertEqual(loader.requests, 3 * len(contest.SYMBOLS))
 
     def configure_guard_position(self, policy, side):
         self.policy, self.side, self.candidate_symbol = policy, side, "ETHUSDT"

@@ -527,10 +527,11 @@ def run_worker_cycle(
         )
     )
     if order_book_sample_due:
-        order_book_observations, order_book_observation_failures = collect_order_book_observations(
-            state, set(price_snapshot), utc_now_ms(),
-            depth_loader=depth_loader, trade_loader=trade_loader,
-        )
+        with market_data.background_market_requests():
+            order_book_observations, order_book_observation_failures = collect_order_book_observations(
+                state, set(price_snapshot), utc_now_ms(),
+                depth_loader=depth_loader, trade_loader=trade_loader,
+            )
         # Throttle the expensive depth/flow capture independently from the
         # 10-second price/exit loop. A failed capture is retried next interval.
         if order_book_observations or order_book_observation_failures:

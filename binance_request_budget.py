@@ -14,12 +14,17 @@ from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, urlsplit
 
-NORMAL_WEIGHT = 1200
-CRITICAL_WEIGHT = 1800
+# Binance allows 2400 per minute and IP. The IP is shared with traffic that is
+# not ours, so stay below it: 600 spare for optional work, 200 for TP/SL prices.
+NORMAL_WEIGHT = 1800
+CRITICAL_WEIGHT = 2200
+# Study-only samples (order book, recent trades) yield first on crowded minutes.
+BACKGROUND_WEIGHT = 1200
 NORMAL_REQUESTS = 120
 CRITICAL_REQUESTS = 150  # Also below 1000 requests / 5 min on /futures/data.
 SHARED_SYNC_SECONDS = 10
 _critical = ContextVar("binance_critical", default=False)
+_background = ContextVar("binance_background", default=False)
 
 
 class BinanceDeferred(RuntimeError):
@@ -47,6 +52,16 @@ def normal_market_requests():
         yield
     finally:
         _critical.reset(token)
+
+
+@contextmanager
+def background_market_requests():
+    """Samples no decision depends on: lowest cap, so they never starve scans."""
+    token = _background.set(True)
+    try:
+        yield
+    finally:
+        _background.reset(token)
 
 
 def request_weight(url: str) -> int:
@@ -90,7 +105,7 @@ def retry_deadline(headers, body: str, code: int, now: float) -> float:
 
 
 class PostgresBudgetStore:
-    def exchange(self, *, now, weight=0, requests=0, critical=False,
+    def exchange(self, *, now, weight=0, requests=0, critical=False, background=False,
                  observed=0, blocked_until=0, reason=""):
         # Lazy import avoids db -> learning -> market_data import cycles.
         from db import connect
@@ -101,7 +116,7 @@ class PostgresBudgetStore:
             ).fetchone())
             updated, granted = exchange_state(
                 row, now=now, weight=weight, requests=requests,
-                critical=critical, observed=observed,
+                critical=critical, background=background, observed=observed,
                 blocked_until=blocked_until, reason=reason,
             )
             if updated != row:
@@ -116,7 +131,11 @@ class PostgresBudgetStore:
             return updated, granted
 
 
-def exchange_state(row, *, now, weight=0, requests=0, critical=False,
+def weight_cap(critical, background):
+    return CRITICAL_WEIGHT if critical else BACKGROUND_WEIGHT if background else NORMAL_WEIGHT
+
+
+def exchange_state(row, *, now, weight=0, requests=0, critical=False, background=False,
                    observed=0, blocked_until=0, reason=""):
     row = dict(row)
     minute = int(now // 60)
@@ -127,7 +146,7 @@ def exchange_state(row, *, now, weight=0, requests=0, critical=False,
     row["observed"] = max(row["observed"], observed)
     if blocked_until > row["blocked_until"]:
         row.update(blocked_until=blocked_until, reason=reason[:120])
-    cap_w = CRITICAL_WEIGHT if critical else NORMAL_WEIGHT
+    cap_w = weight_cap(critical, background)
     cap_r = CRITICAL_REQUESTS if critical else NORMAL_REQUESTS
     used = max(row["weight"], row["observed"])
     granted = (now >= row["blocked_until"] and used + weight <= cap_w
@@ -213,20 +232,23 @@ class RequestBudget:
                 if now < self.blocked_until:
                     raise BinanceDeferred(f"binance_circuit_open_until:{self.blocked_until:.3f}")
                 critical = _critical.get()
+                background = _background.get() and not critical
+                lane = (critical, background)
                 cost = request_weight(url)
-                cap = CRITICAL_WEIGHT if critical else NORMAL_WEIGHT
+                cap = weight_cap(critical, background)
                 if self.observed + cost > cap:
                     raise BinanceDeferred("binance_observed_weight_budget_exhausted")
-                remaining_w, remaining_r = self.leases.get(critical, (0, 0))
+                remaining_w, remaining_r = self.leases.get(lane, (0, 0))
                 if remaining_w < cost or remaining_r < 1:
                     # Unused reservations are never refunded: safe on crashes/restarts.
                     weight = max(100, cost) if remaining_w < cost else 0
                     requests = 10 if remaining_r < 1 else 0
-                    if not self._exchange(now, weight=weight, requests=requests, critical=critical):
+                    if not self._exchange(now, weight=weight, requests=requests,
+                                          critical=critical, background=background):
                         raise BinanceDeferred("binance_shared_budget_exhausted")
                     remaining_w += weight
                     remaining_r += requests
-                self.leases[critical] = remaining_w - cost, remaining_r - 1
+                self.leases[lane] = remaining_w - cost, remaining_r - 1
                 self.sent += 1
                 endpoint = urlsplit(url).path.rsplit("/", 1)[-1]
                 category = endpoint if endpoint in {
@@ -281,6 +303,7 @@ class RequestBudget:
                         coordination_error=self.sync_error,
                         normal_weight_limit=NORMAL_WEIGHT,
                         critical_weight_limit=CRITICAL_WEIGHT,
+                        background_weight_limit=BACKGROUND_WEIGHT,
                         endpoint_counts={key: dict(value) for key, value in self.endpoint_counts.items()},
                         last_observed_endpoint=self.last_observed_endpoint,
                         last_observed_delta=self.last_observed_delta)

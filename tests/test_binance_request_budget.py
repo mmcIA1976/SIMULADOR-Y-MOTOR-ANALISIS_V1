@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 
 import market_data
 from binance_request_budget import (
-    BinanceDeferred, MemoryBudgetStore, RequestBudget,
+    BinanceDeferred, MemoryBudgetStore, background_market_requests, RequestBudget,
     critical_market_requests, exchange_state, request_weight,
 )
 
@@ -60,6 +60,16 @@ class BinanceRequestBudgetTests(unittest.TestCase):
                 market_data.get_klines("BTCUSDT", "1m", 3, 0, end)
                 self.assertEqual(loader.call_count, 2)
 
+    def test_bounded_range_only_pays_for_the_candles_it_can_return(self):
+        hour = 3_600_000
+        with patch.object(market_data, "get_futures_json", return_value=[]) as loader:
+            market_data.get_klines("BTCUSDT", "6h", 1500, 1, 211 * 6 * hour)
+            market_data.get_klines("BTCUSDT", "1h", 1500, 0, 5_000 * hour)
+            market_data.get_klines("BTCUSDT", "1h", 1500, 0, 2 * hour)  # forming candle included
+            market_data.get_klines("BTCUSDT", "1h", 80)
+        limits = [call.args[0].split("limit=")[1].split("&")[0] for call in loader.call_args_list]
+        self.assertEqual(limits, ["211", "1500", "3", "80"])
+
     def test_endpoint_failure_cooldown_does_not_block_prices(self):
         response = io.BytesIO(b'{"price":"100"}')
         response.headers = {}
@@ -109,19 +119,32 @@ class BinanceRequestBudgetTests(unittest.TestCase):
             except BinanceDeferred:
                 break
         self.assertGreater(count, 0)
-        self.assertLessEqual(count, 60)
+        self.assertLessEqual(count, 90)
         with critical_market_requests():
             guard.acquire("https://fapi.binance.com/fapi/v1/ticker/price?symbol=BTCUSDT")
 
     def test_external_weight_header_restricts_optional_first(self):
         now = [1_790_182_000.0]
         guard = RequestBudget(MemoryBudgetStore(), clock=lambda: now[0])
-        guard.observe({"X-MBX-USED-WEIGHT-1M": "1300"})
+        guard.observe({"X-MBX-USED-WEIGHT-1M": "1900"})
         url = "https://fapi.binance.com/fapi/v1/ticker/price?symbol=BTCUSDT"
         with self.assertRaises(BinanceDeferred):
             guard.acquire(url)
         with critical_market_requests():
             guard.acquire(url)
+
+    def test_study_samples_yield_before_scans_and_exits(self):
+        guard = RequestBudget(MemoryBudgetStore(), clock=lambda: 1_790_182_000.0)
+        url = "https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&limit=1500"
+        with background_market_requests():
+            guard.acquire(url)
+        guard.observe({"X-MBX-USED-WEIGHT-1M": "1300"})
+        with background_market_requests():
+            with self.assertRaises(BinanceDeferred):
+                guard.acquire(url)
+            with critical_market_requests():
+                guard.acquire(url)
+        guard.acquire(url)
 
     def test_shared_atomic_window_resets_without_history(self):
         row = dict(minute=-1, weight=0, requests=0, observed=0,

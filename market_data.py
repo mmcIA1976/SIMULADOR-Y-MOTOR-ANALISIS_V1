@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from urllib.error import HTTPError
 
 from trading_simulator import BINANCE_MARKET_TIMEOUT_SECONDS
-from binance_request_budget import BinanceDeferred, budget, critical_market_requests, normal_market_requests
+from binance_request_budget import BinanceDeferred, background_market_requests, budget, critical_market_requests, normal_market_requests
 
 
 BINANCE_USDM_BASE_URLS = (
@@ -73,7 +73,7 @@ _endpoint_preferred_bases: dict[str, str] = {}
 _endpoint_host_retry_at: dict[tuple[str, str], float] = {}
 _kline_page_cache = OrderedDict()
 _kline_page_lock = threading.Lock()
-KLINE_CACHE_MAX_PAGES = 24
+KLINE_CACHE_MAX_PAGES = 36
 HOST_FAILURE_COOLDOWN_SECONDS = 60
 _price_cache: dict[str, dict] = {}
 PRICE_CACHE_TTL_SECONDS = 12
@@ -404,12 +404,16 @@ def get_klines(
     end_time_ms: int | None = None,
 ) -> list[list]:
     # Reuse only COMPLETE, contiguous, already-closed pages. Never cache an
-    # unfinished candle or hide missing coverage. At most 24 pages in RAM;
+    # unfinished candle or hide missing coverage. Bounded pages in RAM;
     # no candles or request history are added to Supabase.
     interval_ms = {"1m": 60_000, "5m": 300_000, "1h": 3_600_000,
                    "6h": 21_600_000}.get(interval)
     first_open = (math.ceil(int(start_time_ms) / interval_ms) * interval_ms
                   if interval_ms and start_time_ms is not None else None)
+    if first_open is not None and end_time_ms is not None and int(end_time_ms) >= first_open:
+        # Binance bills by `limit`, not by rows returned. Asking only for the
+        # candles that open inside the range returns exactly the same rows.
+        limit = min(int(limit), (int(end_time_ms) - first_open) // interval_ms + 1)
     last_close = (first_open + int(limit) * interval_ms - 1
                   if first_open is not None else None)
     cache_key = (symbol.upper(), interval, int(limit), first_open)

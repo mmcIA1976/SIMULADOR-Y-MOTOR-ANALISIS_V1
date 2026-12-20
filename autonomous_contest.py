@@ -30,6 +30,7 @@ from order_book_observation_state import (
 )
 from served_analysis import NewEngineAnalysisError, analyze_trade
 from sequential_production_runtime import fetch_klines_range, normalize_kline
+from sequential_temporal_engine import selected_stage_order
 from versioning import (
     APP_VERSION,
     DATA_CONTRACT_VERSION,
@@ -772,6 +773,27 @@ def load_horizon_material(
     }
     material = _closed_material(plan, [normalize_kline(row) for row in raw])
     return material
+
+
+def market_data_grace_seconds(policy: ParticipantPolicy) -> int:
+    """How long a slot may wait for candles before it is scanned as it is."""
+    return min(600, policy.cadence_minutes * 30)
+
+
+def warm_panel_klines(policy: ParticipantPolicy, analysis_at: datetime, loader: KlineLoader) -> None:
+    """Load the panel's candles before claiming the slot.
+
+    Same ranges as the analysis, so nothing is requested twice. A provider
+    deferral propagates; any other error is left for the analysis to report.
+    """
+    for symbol in SYMBOLS:
+        for horizon in selected_stage_order(policy.time_horizon):
+            try:
+                load_horizon_material(symbol, horizon, analysis_at, loader=loader)
+            except market_data.BinanceDeferred:
+                raise
+            except Exception:
+                logger.debug("panel warm-up skipped %s %s", symbol, horizon, exc_info=True)
 
 
 def load_horizon_sigma(symbol, time_horizon, analysis_at, *, loader=market_data.get_klines) -> float:
@@ -1939,6 +1961,27 @@ def run_due_scans(
                 }
             )
             continue
+        # Quota exhausted: leave the slot unclaimed so the next poll retries it
+        # with fresh prices. After the grace period, scan and record the gap.
+        if (current - slot).total_seconds() < market_data_grace_seconds(policy):
+            try:
+                warm_panel_klines(policy, analysis_at, shared_kline_loader)
+            except market_data.BinanceDeferred as exc:
+                shared_kline_loader.resume_deferred()
+                scans.append(
+                    {
+                        "participant": policy.code,
+                        "scan_run_id": None,
+                        "slot": slot.isoformat(),
+                        "status": "waiting_for_market_data",
+                        "reason": str(exc)[:160],
+                        "evaluated": 0,
+                        "blocked": 0,
+                        "eligible": 0,
+                        "operation_id": None,
+                    }
+                )
+                continue
         with connect_factory() as db:
             scan_run_id = _claim_scan(
                 db, participant, int(season["id"]), slot, dry_run
@@ -2453,6 +2496,11 @@ def evaluate_due_candidates(
                         ),
                     )
                     evaluated += 1
+        except market_data.BinanceDeferred as exc:
+            # Rows stay pending; the other groups would hit the same quota.
+            failures += 1
+            logger.warning("autonomous candidate evaluation deferred: %s", exc)
+            break
         except Exception:
             failures += 1
             logger.exception("autonomous candidate evaluation failed")
